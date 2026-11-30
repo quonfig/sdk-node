@@ -155,9 +155,10 @@ short hash of the stored encrypted string), never the plaintext.
 format, a `configs/` value decrypted with a key held in another config) now fails to resolve with an
 error that mentions `decryptWith`. Move such values to `secrets/` with the CLI. In datadir mode a
 document in `secrets/` replaces a document with the same key in `configs/`, so a workspace can carry
-both copies while it migrates. A file in `secrets/` that is not a secret document (invalid JSON, no
-`key`, a directory named `*.json`) is skipped with one warning that names its path; other files and
-subdirectories are ignored.
+both copies while it migrates. A `*.json` entry in `secrets/` that this SDK cannot load as a secret
+(invalid JSON, not an object, no string `key`, `environments` that is not a list of objects, a
+`default` that is not an object, or a directory named `*.json`) is skipped with one warning that
+names its path, never its content, and startup goes on; other files and subdirectories are ignored.
 
 **Detecting the error.** Every secret read failure has `err.name === "QuonfigDecryptionError"` and
 an `err.code`: the qf1 class (`keyset_missing`, `key_not_held`, ...) or

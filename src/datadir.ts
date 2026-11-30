@@ -129,6 +129,19 @@ function readSecretDocument(file: string): WorkspaceConfigDocument | string {
   if (typeof key !== "string" || key === "") {
     return "has no key, so it is not a Quonfig secret";
   }
+  // The shape toConfigResponse relies on: `environments` is absent or a list
+  // of objects, and `default` is absent or an object.
+  const { environments, default: dflt } = doc as { environments?: unknown; default?: unknown };
+  if (
+    environments !== undefined &&
+    (!Array.isArray(environments) ||
+      environments.some((e) => e === null || typeof e !== "object" || Array.isArray(e)))
+  ) {
+    return "its environments are not a list of objects";
+  }
+  if (dflt !== undefined && (dflt === null || typeof dflt !== "object" || Array.isArray(dflt))) {
+    return "its default is not an object";
+  }
   return doc as WorkspaceConfigDocument;
 }
 
