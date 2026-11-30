@@ -16,6 +16,7 @@ import { Quonfig } from "../src/quonfig";
 import { ConfigStore } from "../src/store";
 import { Evaluator } from "../src/evaluator";
 import { Resolver } from "../src/resolver";
+import { loadEnvelopeFromDatadir } from "../src/datadir";
 import type { ConfigResponse, QuonfigOptions, Value } from "../src/types";
 import { spyOnSendTelemetry } from "./helpers/telemetrySpy";
 
@@ -231,6 +232,23 @@ describe("failure scope", () => {
     expect(lines).toHaveLength(1);
     expect(lines[0]).toContain("qf1 keyset_missing");
     expect(lines[0]).not.toContain(SHORT.ciphertext.split(":")[3]);
+    await client.close();
+  });
+
+  it("a secret value's writer-controlled type is never echoed", async () => {
+    const sneaky = "qf1-priv-TYPESENTINEL" + "x".repeat(40);
+    const logger = makeLogger();
+    const client = await wireClient(
+      [doc("t", "secret", { type: sneaky as any, value: SHORT.ciphertext, confidential: true })],
+      { logger }
+    );
+    const err = errorOf(() => client.getString("t"));
+    expect(err.message).toMatch(/^qf1 malformed: /);
+    client.getString("t", undefined, "D");
+    const text = [err.message, ...logger.warn.mock.calls.map((c) => c.map(String).join(" "))].join(
+      "\n"
+    );
+    expect(text).not.toContain("TYPESENTINEL");
     await client.close();
   });
 
@@ -463,7 +481,9 @@ describe("datadir: secrets/ is loaded last", () => {
     setEnv(V.positiveEnv);
     write("secrets", secret("good", SHORT.ciphertext));
     writeFileSync(join(dir, "secrets", "notes.txt"), "JUNK-SENTINEL-txt");
-    writeFileSync(join(dir, "secrets", "bad.json"), "JUNK-SENTINEL-not-json {");
+    // Node's JSON.parse error quotes only the first characters of the input,
+    // so the sentinel sits at the very start.
+    writeFileSync(join(dir, "secrets", "bad.json"), "XQ7J not json {");
     writeFileSync(
       join(dir, "secrets", "nokey.json"),
       JSON.stringify({ type: "secret", note: "JUNK-SENTINEL-nokey" })
@@ -492,8 +512,63 @@ describe("datadir: secrets/ is loaded last", () => {
       "secrets/dir.json",
       "secrets/nokey.json",
     ]);
-    for (const l of lines) expect(l).not.toContain("JUNK-SENTINEL");
+    for (const l of lines) {
+      expect(l).not.toContain("JUNK-SENTINEL");
+      expect(l).not.toContain("XQ7J");
+    }
     await client.close();
+  });
+
+  async function loggedDatadirClient() {
+    const logger = makeLogger();
+    const client = new Quonfig({
+      sdkKey: "test-unused",
+      datadir: dir,
+      environment: "Production",
+      enableSSE: false,
+      enablePolling: false,
+      enableQuonfigUserContext: false,
+      collectEvaluationSummaries: false,
+      contextUploadMode: "none",
+      logger,
+    });
+    await client.init();
+    return { client, lines: () => logger.warn.mock.calls.map((c) => c.map(String).join(" ")) };
+  }
+
+  const BAD_SHAPES: Array<[string, Record<string, unknown>]> = [
+    ["environments a string", { environments: "SHAPE-SENTINEL" }],
+    ["environments an object", { environments: { id: "SHAPE-SENTINEL" } }],
+    ["environments [null]", { environments: [null] }],
+    ["environments [7]", { environments: [7] }],
+    ['environments ["x"]', { environments: ["SHAPE-SENTINEL"] }],
+    ["a numeric key", { key: 7 }],
+    ["default a string", { default: "SHAPE-SENTINEL" }],
+    ["default null", { default: null }],
+    ["an array document", { __array: true }],
+  ];
+
+  for (const [label, patch] of BAD_SHAPES) {
+    it(`a secrets/ document with ${label} is skipped with a path-only warning`, async () => {
+      setEnv(V.positiveEnv);
+      write("secrets", secret("good", SHORT.ciphertext));
+      const bad = patch.__array
+        ? [secret("arr", SHORT.ciphertext)]
+        : { ...secret("bad.shape", SHORT.ciphertext), ...patch };
+      writeFileSync(join(dir, "secrets", "bad.shape.json"), JSON.stringify(bad));
+      const { client, lines } = await loggedDatadirClient();
+      expect(client.getString("good")).toBe("hello");
+      const skipped = lines().filter((l) => l.includes("secrets/bad.shape.json"));
+      expect(skipped).toHaveLength(1);
+      for (const l of lines()) expect(l).not.toContain("SHAPE-SENTINEL");
+      await client.close();
+    });
+  }
+
+  it("a secrets/ document cannot opt in to client SDKs", async () => {
+    write("secrets", { ...secret("s", SHORT.ciphertext), sendToClientSdk: true });
+    const env = loadEnvelopeFromDatadir(dir, "Production", () => {});
+    expect(env.configs.find((c) => c.key === "s")?.sendToClientSdk).toBe(false);
   });
 
   it("boots with no keyset and serves configs/ while a secret get fails", async () => {

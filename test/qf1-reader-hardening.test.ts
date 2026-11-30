@@ -166,6 +166,14 @@ describe("KeysetCache bound", () => {
     expect(cache.size).toBe(0);
   });
 
+  it("a name whose env var becomes unset is dropped from the cache", () => {
+    const cache = new KeysetCache();
+    cache.get("QUONFIG_KEYSET_TEST", TEST_ENTRY);
+    expect(cache.has("QUONFIG_KEYSET_TEST")).toBe(true);
+    expect(() => cache.get("QUONFIG_KEYSET_TEST", undefined)).toThrow(/keyset_missing/);
+    expect(cache.has("QUONFIG_KEYSET_TEST")).toBe(false);
+  });
+
   it("a cached keyset still decrypts", () => {
     const cache = new KeysetCache();
     const lookup = (n: string) => V.positiveEnv[n];

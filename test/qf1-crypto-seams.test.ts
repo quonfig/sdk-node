@@ -16,7 +16,20 @@ const hooks = vi.hoisted(() => ({
   decipher: undefined as undefined | ((real: (...a: any[]) => any, ...args: any[]) => any),
   privateKey: undefined as undefined | ((real: (...a: any[]) => any, ...args: any[]) => any),
   fips: undefined as undefined | number,
+  decode: undefined as undefined | ((bytes: Uint8Array) => string),
 }));
+
+// src/qf1.ts builds its strict decoder at module load: wrap TextDecoder first.
+vi.hoisted(() => {
+  const Real = globalThis.TextDecoder;
+  class HookedTextDecoder extends Real {
+    decode(input?: any, options?: any): string {
+      const h = (globalThis as any).__qf1DecodeHook as undefined | ((b: Uint8Array) => string);
+      return h ? h(input) : super.decode(input, options);
+    }
+  }
+  globalThis.TextDecoder = HookedTextDecoder as typeof TextDecoder;
+});
 
 vi.mock("crypto", async (importOriginal) => {
   const real = await importOriginal<typeof import("crypto")>();
@@ -68,6 +81,8 @@ beforeEach(() => {
   hooks.decipher = undefined;
   hooks.privateKey = undefined;
   hooks.fips = undefined;
+  hooks.decode = undefined;
+  (globalThis as any).__qf1DecodeHook = undefined;
 });
 
 afterEach(() => {
@@ -79,6 +94,8 @@ afterEach(() => {
   hooks.decipher = undefined;
   hooks.privateKey = undefined;
   hooks.fips = undefined;
+  hooks.decode = undefined;
+  (globalThis as any).__qf1DecodeHook = undefined;
 });
 
 function secret(key: string, ciphertext: string): ConfigResponse {
@@ -188,10 +205,51 @@ describe("library failure mapping", () => {
     const err = failure(() => decryptQf1(SHORT.ciphertext, lookup(V.positiveEnv)));
     expect(err.code).toBe("decrypt_failed");
     expect(err.message).toMatch(
+      /^qf1 decrypt_failed: unexpected error from the crypto library \(ERR_SOMETHING_ELSE\)/
+    );
+    expect(err.message).not.toContain("refused");
+    expect(err.message).not.toMatch(/entry|private key/);
+    expect(err.message).not.toContain("SENTINEL");
+  });
+
+  it.each([
+    "ERR_OSSL_EVP_UNSUPPORTED",
+    "ERR_OSSL_UNSUPPORTED",
+    "ERR_OSSL_DECODER_UNSUPPORTED",
+    "ERR_CRYPTO_UNSUPPORTED_OPERATION",
+    "ERR_FEATURE_UNAVAILABLE_ON_PLATFORM",
+  ])("an X25519 error %s is the runtime-refusal message", (code) => {
+    hooks.dh = () => {
+      const e = new Error("SENTINEL-dh-text-91x") as Error & { code: string };
+      e.code = code;
+      throw e;
+    };
+    const err = failure(() => decryptQf1(SHORT.ciphertext, lookup(V.positiveEnv)));
+    expect(err.code).toBe("decrypt_failed");
+    expect(err.message).toMatch(
       /^qf1 decrypt_failed: this runtime's crypto library refused X25519/
     );
-    expect(err.message).toContain("ERR_SOMETHING_ELSE");
-    expect(err.message).not.toMatch(/entry|private key/);
+    expect(err.message).toContain(code);
+    expect(err.message).not.toContain("SENTINEL");
+  });
+
+  it("an X25519 error with no code is unexpected, named by its class", () => {
+    hooks.dh = () => {
+      throw new RangeError("SENTINEL-no-code");
+    };
+    const err = failure(() => decryptQf1(SHORT.ciphertext, lookup(V.positiveEnv)));
+    expect(err.message).toMatch(/unexpected error from the crypto library \(RangeError\)/);
+    expect(err.message).not.toContain("SENTINEL");
+  });
+
+  it("only the strict decoder's own failure is 'not valid UTF-8'; another decoder error is unexpected", () => {
+    (globalThis as any).__qf1DecodeHook = () => {
+      throw new TypeError("SENTINEL-decoder-text");
+    };
+    const err = failure(() => decryptQf1(SHORT.ciphertext, lookup(V.positiveEnv)));
+    expect(err.code).toBe("decrypt_failed");
+    expect(err.message).toMatch(/unexpected error from the crypto library \(TypeError\)/);
+    expect(err.message).not.toContain("UTF-8");
     expect(err.message).not.toContain("SENTINEL");
   });
 
