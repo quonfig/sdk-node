@@ -166,10 +166,11 @@ an `err.code`: the qf1 class (`keyset_missing`, `key_not_held`, ...) or
 `fingerprint`, `held` (fingerprints) or `entry` (a 1-based position) when they apply. Compare `name`
 and `code`, not the message text.
 
-**Minimum version.** Releases of this SDK before this one do not read `qf1` secrets. Over the wire
-(`sdkKey`) they return the encrypted string as the value, with no error. In datadir mode they never
-open `secrets/`: a secret-only key is missing, and a key that still has an old copy in `configs/` is
-served from that copy. Upgrade every backend that reads a secret before you create it.
+**Minimum version.** Secrets need `@quonfig/node` 2.3.0 or newer. Earlier releases do not read `qf1`
+secrets. Over the wire (`sdkKey`) they return the encrypted string as the value, with no error. In
+datadir mode they never open `secrets/`: a secret-only key is missing, and a key that still has an
+old copy in `configs/` is served from that copy. Upgrade every backend that reads a secret before
+you create it.
 
 The old-format helpers `encrypt`, `decrypt`, `generateNewHexKey` and the `encryption` namespace are
 still exported and still work, but they are deprecated: they handle only the old format.

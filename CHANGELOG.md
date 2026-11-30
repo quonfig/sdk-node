@@ -1,8 +1,10 @@
 # Changelog
 
-## Unreleased
+## 2.3.0 - 2026-11-30
 
-Secrets in the `qf1` format (qfg-8seuf.8). Version number not decided yet.
+Secrets in the `qf1` format (qfg-8seuf.8, qfg-8seuf). Store secrets in your workspace's `secrets/`
+directory with the `qfg` CLI, set the keyset environment variable in your runtime, and read them
+with the normal getters: `getString("stripe.webhook.secret")` returns the plaintext.
 
 ### Added
 
@@ -10,7 +12,7 @@ Secrets in the `qf1` format (qfg-8seuf.8). Version number not decided yet.
   with X25519, HKDF-SHA256 and AES-256-GCM. Private keys come from the environment variable named by
   each value's keyset (`QUONFIG_KEYSET`, `QUONFIG_KEYSET_<NAME>`); the key is found by its
   fingerprint. Parsed keysets and decrypted values are cached, and re-derived when the keyset
-  variable's value or the stored ciphertext changes. See the README "Secrets" section.
+  variable's value or the stored ciphertext changes. See the README "Secrets" section. (qfg-8seuf.8)
 - Datadir mode loads `secrets/` after `configs/`, `feature-flags/`, `segments/` and `log-levels/`,
   so a secret replaces a same-key document in `configs/`. A file in `secrets/` that is not a secret
   document is skipped with one warning naming its path (startup does not fail, since earlier
@@ -29,23 +31,31 @@ Secrets in the `qf1` format (qfg-8seuf.8). Version number not decided yet.
 
 ### Changed (behaviour change)
 
-- Values that carry `decryptWith` (the old secrets format) are no longer decrypted. Such a read now
-  fails with an error that mentions `decryptWith`, like any unresolvable value. Move those values to
-  `secrets/` with the `qfg` CLI before upgrading. `getRawMatch` is unchanged: it never decrypted and
-  still reports `decryptWith` dependencies.
+- Old-format (`decryptWith`) values no longer decrypt. A value that carries `decryptWith` (any value
+  other than absent, `null` or `""`) is not decrypted and its key config is never read. The read
+  fails with a `QuonfigDecryptionError` whose `code` is `"decrypt_with_not_supported"` and whose
+  message mentions `decryptWith`: the getter returns your default, else `onNoDefault` applies (the
+  default `"error"` throws that error; `"warn"` and `"ignore"` return `undefined`), and the
+  `*Details` getters report `reason: "ERROR"` with `errorCode: "GENERAL"`. The stored value is never
+  returned. Move those values to `secrets/` with the `qfg` CLI before upgrading. `getRawMatch` is
+  unchanged: it never decrypted and still reports `decryptWith` dependencies. (qfg-8seuf.8) Approved
+  as a minor by Jeff (qfg-8seuf.8, 2026-11-30; prod corpus scan 2026-11-30: 0 customer workspaces
+  hold decryptWith values).
 
 ### Minimum version for secrets
 
-- This is the first release that reads secrets. Earlier releases return the encrypted string as the
-  value over the wire, and in datadir mode never open `secrets/` (a secret-only key is missing; a
-  key with an old `configs/` copy is served from that copy). Upgrade every backend that reads a
-  secret before you create it.
+- Workspaces that store secrets in `secrets/` need `@quonfig/node` 2.3.0 or newer, in both API
+  (delivery, `sdkKey`) and datadir mode. Older releases do not read `qf1` secrets: over the wire
+  they return the encrypted `qf1:...` string as the value, with no error, and in datadir mode they
+  never open `secrets/` (a secret-only key is missing; a key that still has an old `configs/` copy
+  is served from that copy). Upgrade every backend that reads a secret before you create it.
+  (qfg-8seuf.8)
 
 ### Deprecated
 
 - `encrypt`, `decrypt`, `generateNewHexKey`, the `encryption` namespace, the `Value.decryptWith` and
   `ConfigValue.decryptWith` fields and the `"decryptWith"` member of `RawDependencyType`. They
-  handle only the old format and still work; they may be removed in a future major.
+  handle only the old format and still work; they may be removed in a future major. (qfg-8seuf.8)
 
 ## 2.2.1 - 2026-11-12
 
