@@ -254,11 +254,31 @@ export function x25519(scalar: Uint8Array, u: Uint8Array): Buffer {
     if ((err as { code?: unknown })?.code === "ERR_OSSL_FAILED_DURING_DERIVATION") {
       return Buffer.alloc(32);
     }
-    // Any other refusal is the runtime's, not the key's: a FIPS-restricted
-    // OpenSSL, for example, has no X25519. Never report it as a bad entry.
-    throw x25519Refused(err);
+    // An unsupported or disallowed algorithm is the runtime's refusal (a
+    // FIPS-restricted OpenSSL, for example); never report it as a bad entry.
+    // Anything else becomes unexpected() in decryptQf1.
+    if (RUNTIME_REFUSAL_CODES.has(String((err as { code?: unknown })?.code))) {
+      throw x25519Refused(err);
+    }
+    throw err;
   }
 }
+
+/**
+ * Error codes that mean "this crypto runtime does not offer or allow the
+ * algorithm". OpenSSL 3 raises `unsupported` from EVP or from the key decoder
+ * when a provider (the FIPS provider, say) lacks X25519; Node raises its own
+ * codes when the build or platform lacks the operation.
+ */
+const RUNTIME_REFUSAL_CODES = new Set([
+  "ERR_OSSL_EVP_UNSUPPORTED",
+  "ERR_OSSL_UNSUPPORTED",
+  "ERR_OSSL_DECODER_UNSUPPORTED",
+  "ERR_OSSL_EVP_UNSUPPORTED_ALGORITHM",
+  "ERR_OSSL_EVP_UNSUPPORTED_PRIVATE_KEY_ALGORITHM",
+  "ERR_CRYPTO_UNSUPPORTED_OPERATION",
+  "ERR_FEATURE_UNAVAILABLE_ON_PLATFORM",
+]);
 
 function x25519Refused(err: unknown): Qf1Error {
   let fips = false;

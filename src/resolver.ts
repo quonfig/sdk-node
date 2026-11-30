@@ -50,7 +50,8 @@ function resolveSecret(
   if (val.type !== "string" || typeof val.value !== "string") {
     throw new Qf1Error(
       "malformed",
-      `a secret value is a string, this one has type "${String(val.type)}" (config "${configKey}")`
+      // Never echo the stored type: it is writer-controlled and unbounded.
+      `a secret value must be a string value holding a qf1 string, and this one is not (config "${configKey}")`
     );
   }
   const ciphertext = val.value;
