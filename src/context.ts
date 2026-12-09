@@ -106,7 +106,7 @@ export function layerContexts(base: Contexts, top: Contexts | undefined): Contex
   for (let i = 0; i < topNames.length; i++) {
     const name = topNames[i]!;
     const ctx = top[name];
-    result[name] = isPlainObject(ctx) ? ctx : { ...ctx };
+    result[name] = isPlainObject(ctx) ? ctx : { ...(ctx as object) };
   }
   return result;
 }
