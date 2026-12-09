@@ -7,7 +7,20 @@ export const ReasonSplit = 3;
 export const ReasonDefault = 4;
 export const ReasonError = 5;
 
+// Computed once per installed config: configs are replaced, never mutated,
+// on each install, so the answer cannot change for a given config object.
+const targetingRulesCache = new WeakMap<ConfigResponse, boolean>();
+
 function hasTargetingRules(cfg: ConfigResponse): boolean {
+  let cached = targetingRulesCache.get(cfg);
+  if (cached === undefined) {
+    cached = scanForTargetingRules(cfg);
+    targetingRulesCache.set(cfg, cached);
+  }
+  return cached;
+}
+
+function scanForTargetingRules(cfg: ConfigResponse): boolean {
   const checkRules = (rules: { criteria: { operator: string }[] }[]) =>
     rules.some((rule) => rule.criteria.some((c) => c.operator !== "ALWAYS_TRUE"));
   if (checkRules(cfg.default.rules)) return true;

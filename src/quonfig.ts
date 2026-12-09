@@ -1600,11 +1600,18 @@ export class Quonfig {
   private resolveForRead(
     key: string,
     contexts: Contexts | undefined,
-    storedFormRead = false
+    storedFormRead = false,
+    withEvaluation = false
   ):
     | { kind: "absent" }
     | { kind: "error"; error: unknown }
-    | { kind: "ok"; value: Value; evaluation: Evaluation; hashPropertyMissing: boolean } {
+    | {
+        kind: "ok";
+        value: Value;
+        /** Built when `withEvaluation` (details reads) or for eval summaries. */
+        evaluation: Evaluation | undefined;
+        hashPropertyMissing: boolean;
+      } {
     const mergedContexts = layerContexts(this.globalContext, contexts);
     const config = this.store.get(key);
     if (config === undefined) return { kind: "absent" };
@@ -1641,17 +1648,23 @@ export class Quonfig {
       unwrapped = resolved.value;
     }
 
-    const evaluation: Evaluation = {
-      configId: config.id,
-      configKey: config.key,
-      configType: config.type,
-      unwrappedValue: unwrapped as GetValue,
-      reportableValue: reportableValue,
-      ruleIndex: match.ruleIndex,
-      weightedValueIndex: match.weightedValueIndex >= 0 ? match.weightedValueIndex : undefined,
-      reason: computeReason(match, config),
-    };
-    this.evaluationSummaries.push(evaluation, summaryValueRef(match, resolved));
+    // A typed getter only needs the Evaluation for eval summaries, and the
+    // summary collector ignores log_level configs (and everything when it is
+    // off), so skip building it (and computing the reason) in those cases.
+    let evaluation: Evaluation | undefined;
+    if (withEvaluation || (config.type !== "log_level" && this.evaluationSummaries.isEnabled())) {
+      evaluation = {
+        configId: config.id,
+        configKey: config.key,
+        configType: config.type,
+        unwrappedValue: unwrapped as GetValue,
+        reportableValue: reportableValue,
+        ruleIndex: match.ruleIndex,
+        weightedValueIndex: match.weightedValueIndex >= 0 ? match.weightedValueIndex : undefined,
+        reason: computeReason(match, config),
+      };
+      this.evaluationSummaries.push(evaluation, summaryValueRef(match, resolved));
+    }
     return {
       kind: "ok",
       value: resolved,
@@ -2057,7 +2070,7 @@ export class Quonfig {
       // An untyped read (evaluateDetails) keeps the stored form: no type
       // check, no parse validation, so a malformed value is still reported.
       const untyped = requestedType === undefined;
-      const result = this.resolveForRead(key, contexts, untyped);
+      const result = this.resolveForRead(key, contexts, untyped, true);
       if (result.kind === "absent") {
         return {
           value: undefined,
@@ -2071,7 +2084,7 @@ export class Quonfig {
         const value = untyped
           ? storedForm(key, result.value)
           : convertTyped(key, result.value, requestedType);
-        const reasonNum = result.evaluation.reason;
+        const reasonNum = result.evaluation!.reason;
         const reason: EvaluationReason =
           reasonNum === ReasonStatic
             ? "STATIC"
