@@ -2,7 +2,21 @@
 
 ## Unreleased
 
-No change to the library: tests, a benchmark runner and CI only (qfg-hcu43.3).
+### Performance
+
+- Faster typed reads, with the same results and the same telemetry (qfg-hcu43.3). On the shared
+  benchmark's log-level and targeted-flag scenarios, a read now allocates 55-80% less and runs about
+  2-3x faster at default telemetry settings (log-level headline case: 1,718 -> 537 ns). A read no
+  longer copies the global and per-call contexts, splits a property name or compiles a
+  `PROP_MATCHES` pattern on every evaluation, or builds evaluation records that nothing uses.
+  Example-context telemetry no longer deep-copies a context it has already recorded in the current
+  hour, and the context-shape collector reads only fields it has not seen. `PROP_IS_ONE_OF` uses a
+  Set. The golden-corpus output hash is unchanged, and a differential test checks that flushed
+  telemetry is byte-identical with and without the new telemetry fast paths.
+
+### Tests and tooling
+
+No change to the library from these: tests, a benchmark runner and CI only (qfg-hcu43.3).
 
 - Tests: `test/golden-corpus.test.ts` replays integration-test-data's golden evaluation corpus
   (`corpus/golden-v1`, 20,000 cases, 160,000 reads) through the public client with telemetry at its
