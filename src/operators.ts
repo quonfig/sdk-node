@@ -60,6 +60,22 @@ function getStringList(v: Value | undefined): string[] | undefined {
   return undefined;
 }
 
+// The same list as a Set, for PROP_IS_ONE_OF / PROP_IS_NOT_ONE_OF: Set.has
+// uses SameValueZero, the same equality as Array.includes, without the
+// linear scan of a long list (user.key one of 50 accounts).
+const stringSetCache = new WeakMap<object, Set<string>>();
+
+function getStringSet(v: Value | undefined): Set<string> | undefined {
+  const list = getStringList(v);
+  if (list === undefined) return undefined;
+  let set = stringSetCache.get(v!);
+  if (set === undefined) {
+    set = new Set(list);
+    stringSetCache.set(v!, set);
+  }
+  return set;
+}
+
 // PROP_MATCHES patterns, compiled once per pattern instead of on every
 // evaluation. null marks a pattern that does not compile: it evaluates to
 // false, exactly as the per-call try/catch did, and is only ever compiled at
@@ -163,10 +179,6 @@ function dateToMillis(val: any): number | undefined {
   return undefined;
 }
 
-function stringInSlice(s: string, list: string[]): boolean {
-  return list.includes(s);
-}
-
 function startsWithAny(prefixes: string[], target: string): boolean {
   return prefixes.some((p) => target.startsWith(p));
 }
@@ -225,19 +237,19 @@ export function evaluateCriterion(
     case OP_PROP_IS_ONE_OF:
     case OP_PROP_IS_NOT_ONE_OF: {
       if (contextExists && matchValue !== undefined) {
-        const matchStrings = getStringList(matchValue);
+        const matchStrings = getStringSet(matchValue);
         if (matchStrings !== undefined) {
           // toStringSlice(contextValue), without building the array.
           let matchFound = false;
           if (Array.isArray(contextValue)) {
             for (const item of contextValue) {
-              if (stringInSlice(toString(item), matchStrings)) {
+              if (matchStrings.has(toString(item))) {
                 matchFound = true;
                 break;
               }
             }
           } else if (contextValue !== null && contextValue !== undefined) {
-            matchFound = stringInSlice(toString(contextValue), matchStrings);
+            matchFound = matchStrings.has(toString(contextValue));
           }
           return matchFound === (criterion.operator === OP_PROP_IS_ONE_OF);
         }
