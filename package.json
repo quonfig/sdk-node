@@ -33,6 +33,7 @@
     "pretest": "node scripts/generate-version.mjs",
     "test": "vitest run",
     "test:watch": "vitest",
+    "bench": "npm run build && node --expose-gc --max-semi-space-size=64 scripts/bench.mjs",
     "test:chaos": "scripts/run-chaos.sh",
     "chaos": "vitest run --config chaos/vitest.config.ts",
     "test:chaos:failover": "scripts/run-failover-chaos.sh",

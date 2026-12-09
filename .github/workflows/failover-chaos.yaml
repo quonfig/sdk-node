@@ -65,7 +65,7 @@ jobs:
           # o01 (fast primary wins, secondary never contacted), o03 (heal
           # forward), and o05 (slow older primary loses to a fast newer
           # secondary). (qfg-7h5d.1.14)
-          ref: v2026.11.30 # qf1 secrets (qfg-8seuf.3); tag contains 2e5b948
+          ref: v2026.12.09 # bench/ + corpus/golden-v1/ (qfg-hcu43)
 
       - name: Checkout api-delivery
         # api-delivery is private; the default GITHUB_TOKEN cannot read it. A PAT
