@@ -1,6 +1,33 @@
 import type { ContextValue, Contexts } from "./types";
 
 /**
+ * A property name split at its first dot: [contextName, key]. A name with no
+ * dot is looked up in the unnamed ("") context.
+ */
+type SplitName = readonly [string, string];
+
+// Property names come from installed configs (criteria, hashByPropertyName),
+// so the set is small and stable. The split is computed once per name instead
+// of slicing two new strings on every criterion of every evaluation. The cap
+// only guards against an unbounded stream of distinct names.
+const SPLIT_CACHE_MAX = 10_000;
+const splitCache = new Map<string, SplitName>();
+
+function splitPropertyName(propertyName: string): SplitName {
+  let split = splitCache.get(propertyName);
+  if (split === undefined) {
+    const dotIndex = propertyName.indexOf(".");
+    split =
+      dotIndex === -1
+        ? ["", propertyName]
+        : [propertyName.slice(0, dotIndex), propertyName.slice(dotIndex + 1)];
+    if (splitCache.size >= SPLIT_CACHE_MAX) splitCache.clear();
+    splitCache.set(propertyName, split);
+  }
+  return split;
+}
+
+/**
  * Look up a property value from contexts using dotted notation.
  * "user.email" -> contexts["user"]["email"]
  * If there is no dot, look up in the unnamed ("") context: "domain" -> contexts[""]["domain"]
@@ -13,20 +40,10 @@ export function contextLookup(
     return undefined;
   }
 
-  const dotIndex = propertyName.indexOf(".");
-  if (dotIndex === -1) {
-    // No dot -- look up in the unnamed ("") context
-    const ctx = contexts[""];
-    if (ctx === undefined) {
-      return undefined;
-    }
-    return ctx[propertyName];
-  }
+  const split = splitPropertyName(propertyName);
+  const key = split[1];
 
-  const contextName = propertyName.slice(0, dotIndex);
-  const key = propertyName.slice(dotIndex + 1);
-
-  const ctx = contexts[contextName];
+  const ctx = contexts[split[0]];
   if (ctx === undefined) {
     return undefined;
   }
