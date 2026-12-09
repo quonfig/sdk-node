@@ -6,7 +6,7 @@
 
 - Faster typed reads, with the same results and the same telemetry (qfg-hcu43.3). On the shared
   benchmark's log-level and targeted-flag scenarios, a read now allocates 55-80% less and runs about
-  2-3x faster at default telemetry settings (log-level headline case: 1,764 -> 515 ns). A read no
+  2-3x faster at default telemetry settings (log-level headline case: 1,765 -> 517 ns). A read no
   longer copies the global context or a `withContext` binding (a per-call context is still copied
   once per read, as before), merges twice on a bound client, splits a property name, copies an
   all-string list or compiles a `PROP_MATCHES` pattern on every evaluation, or builds evaluation
