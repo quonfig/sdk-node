@@ -6,12 +6,13 @@
 
 - Faster typed reads, with the same results and the same telemetry (qfg-hcu43.3). On the shared
   benchmark's log-level and targeted-flag scenarios, a read now allocates 55-80% less and runs about
-  2-3x faster at default telemetry settings (log-level headline case: 1,718 -> 537 ns). A read no
-  longer copies the global and per-call contexts, splits a property name or compiles a
-  `PROP_MATCHES` pattern on every evaluation, or builds evaluation records that nothing uses.
-  Example-context telemetry no longer deep-copies a context it has already recorded in the current
-  hour, and the context-shape collector reads only fields it has not seen. `PROP_IS_ONE_OF` uses a
-  Set. The golden-corpus output hash is unchanged, and a differential test checks that flushed
+  2-3x faster at default telemetry settings (log-level headline case: 1,764 -> 515 ns). A read no
+  longer copies the global context or a `withContext` binding (a per-call context is still copied
+  once per read, as before), merges twice on a bound client, splits a property name, copies an
+  all-string list or compiles a `PROP_MATCHES` pattern on every evaluation, or builds evaluation
+  records that nothing uses. Example-context telemetry no longer deep-copies a context it has
+  already recorded in the current hour, and the context-shape collector reads only fields it has not
+  seen. The golden-corpus output hash is unchanged, and a differential test checks that flushed
   telemetry is byte-identical with and without the new telemetry fast paths.
 
 ### Tests and tooling
