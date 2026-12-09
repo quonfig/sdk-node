@@ -42,20 +42,44 @@ function toString(v: any): string {
   return String(v);
 }
 
-function toStringSlice(v: any): string[] {
-  if (v === null || v === undefined) return [];
-  if (Array.isArray(v)) {
-    return v.map((item) => toString(item));
-  }
-  return [toString(v)];
-}
+// A criterion's string list, converted once per installed valueToMatch object
+// instead of on every evaluation. Installed configs are replaced, never
+// mutated, so the conversion cannot go stale; the cached array is only read.
+const stringListCache = new WeakMap<object, string[]>();
 
 function getStringList(v: Value | undefined): string[] | undefined {
   if (v === undefined || v === null) return undefined;
   if (Array.isArray(v.value)) {
-    return v.value.map((item: any) => toString(item));
+    let list = stringListCache.get(v);
+    if (list === undefined) {
+      list = v.value.map((item: any) => toString(item));
+      stringListCache.set(v, list);
+    }
+    return list;
   }
   return undefined;
+}
+
+// PROP_MATCHES patterns, compiled once per pattern instead of on every
+// evaluation. null marks a pattern that does not compile: it evaluates to
+// false, exactly as the per-call try/catch did, and is only ever compiled at
+// evaluation time, never at install. The patterns carry no flags, so test()
+// keeps no lastIndex state and a shared RegExp is safe.
+const REGEX_CACHE_MAX = 1000;
+const regexCache = new Map<string, RegExp | null>();
+
+function compiledPattern(pattern: string): RegExp | null {
+  let re = regexCache.get(pattern);
+  if (re === undefined) {
+    try {
+      re = new RegExp(pattern);
+    } catch {
+      re = null;
+    }
+    if (regexCache.size >= REGEX_CACHE_MAX) regexCache.clear();
+    regexCache.set(pattern, re);
+  }
+  return re;
 }
 
 function isString(v: any): v is string {
@@ -203,13 +227,17 @@ export function evaluateCriterion(
       if (contextExists && matchValue !== undefined) {
         const matchStrings = getStringList(matchValue);
         if (matchStrings !== undefined) {
-          const contextStrings = toStringSlice(contextValue);
+          // toStringSlice(contextValue), without building the array.
           let matchFound = false;
-          for (const cv of contextStrings) {
-            if (stringInSlice(cv, matchStrings)) {
-              matchFound = true;
-              break;
+          if (Array.isArray(contextValue)) {
+            for (const item of contextValue) {
+              if (stringInSlice(toString(item), matchStrings)) {
+                matchFound = true;
+                break;
+              }
             }
+          } else if (contextValue !== null && contextValue !== undefined) {
+            matchFound = stringInSlice(toString(contextValue), matchStrings);
           }
           return matchFound === (criterion.operator === OP_PROP_IS_ONE_OF);
         }
@@ -264,12 +292,15 @@ export function evaluateCriterion(
         isString(contextValue) &&
         isString(matchValue.value)
       ) {
-        try {
-          const re = new RegExp(matchValue.value);
-          const matched = re.test(contextValue);
-          return matched === (criterion.operator === OP_PROP_MATCHES);
-        } catch {
-          // Invalid regex
+        const re = compiledPattern(matchValue.value);
+        if (re !== null) {
+          // An invalid regex (re === null) falls through to false.
+          try {
+            const matched = re.test(contextValue);
+            return matched === (criterion.operator === OP_PROP_MATCHES);
+          } catch {
+            // test() failed: false, as before
+          }
         }
       }
       return false;

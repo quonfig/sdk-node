@@ -1,9 +1,12 @@
 import type { ConfigResponse, Contexts, Criterion, EvalMatch, Rule, Value } from "./types";
-import { getContextValue } from "./context";
-import { evaluateCriterion } from "./operators";
+import { contextLookup } from "./context";
+import { OP_IN_SEG, OP_NOT_IN_SEG, evaluateCriterion } from "./operators";
 import type { SegmentResolver } from "./operators";
 import { WeightedValueResolver } from "./weighted";
 import type { ConfigStore } from "./store";
+
+/** The segment path of a top-level evaluation (shared, never written to). */
+const EMPTY_SEG_PATH: readonly string[] = Object.freeze([]);
 
 /**
  * Evaluator is the main evaluation engine. It evaluates configs against contexts,
@@ -31,7 +34,7 @@ export class Evaluator {
    *  5. If matched value is weighted_values, resolve through WeightedValueResolver
    */
   evaluateConfig(cfg: ConfigResponse, envID: string, contexts: Contexts): EvalMatch {
-    return this.evaluateConfigOnPath(cfg, envID, contexts, []);
+    return this.evaluateConfigOnPath(cfg, envID, contexts, EMPTY_SEG_PATH);
   }
 
   /**
@@ -126,7 +129,20 @@ export class Evaluator {
     segPath: readonly string[]
   ): boolean {
     const propertyName = criterion.propertyName ?? "";
-    const { value: contextValue, exists: contextExists } = getContextValue(contexts, propertyName);
+    // getContextValue, inlined so no {value, exists} object per criterion.
+    const contextValue =
+      propertyName === "prefab.current-time" ||
+      propertyName === "quonfig.current-time" ||
+      propertyName === "reforge.current-time"
+        ? Date.now()
+        : contextLookup(contexts, propertyName);
+    const contextExists = contextValue !== undefined && contextValue !== null;
+
+    // Only the segment operators call the resolver: build it only for them.
+    const op = criterion.operator;
+    if (op !== OP_IN_SEG && op !== OP_NOT_IN_SEG) {
+      return evaluateCriterion(contextValue, contextExists, criterion);
+    }
 
     // Build a segment resolver that recursively evaluates segment configs
     const segmentResolver: SegmentResolver = (segmentKey: string) => {
