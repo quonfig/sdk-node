@@ -39,7 +39,7 @@ import {
 } from "./transport";
 import { computeReason, ReasonStatic, ReasonTargetingMatch, ReasonSplit } from "./reason";
 import { SSEConnection, type EventSourceFactory, type SupervisorCounters } from "./sse";
-import { layerContexts, mergeContexts } from "./context";
+import { layerContexts, mergeContexts, ownedContexts } from "./context";
 import { normalizeLogger, type NormalizedLogger } from "./sdkLogger";
 import { parseLevel, shouldLog } from "./logger";
 import { InvalidDurationError } from "./duration";
@@ -297,10 +297,10 @@ export class BoundQuonfig {
     return this.client.getJSON(key, this.scope(contexts), defaultValue);
   }
 
-  // The contexts for one read: bound, then per-call. Not stored, so no copy
-  // (see layerContexts); withContext below still copies what it binds.
+  // The contexts for one read: bound, then per-call (see layerContexts: the
+  // bound set is not copied again when withContext made it).
   private scope(contexts?: Contexts): Contexts {
-    return layerContexts(this.boundContexts, contexts);
+    return layerContexts(this.boundContexts, contexts, true);
   }
 
   getBoolDetails(key: string, contexts?: Contexts): EvaluationDetails<boolean> {
@@ -372,7 +372,7 @@ export class BoundQuonfig {
   withContext(contexts: Contexts): BoundQuonfig;
   withContext<T>(contexts: Contexts, fn: (rf: BoundQuonfig) => T): T;
   withContext<T>(contexts: Contexts, fn?: (rf: BoundQuonfig) => T): BoundQuonfig | T {
-    const bound = new BoundQuonfig(this.client, mergeContexts(this.boundContexts, contexts));
+    const bound = new BoundQuonfig(this.client, ownedContexts(this.boundContexts, contexts));
     return fn ? fn(bound) : bound;
   }
 
@@ -600,7 +600,7 @@ export class Quonfig {
     const devContext = devContextEnabled
       ? loadQuonfigUserContext(this.apiUrls, options.logger)
       : undefined;
-    this.globalContext = mergeContexts(devContext, options.globalContext);
+    this.globalContext = ownedContexts(devContext, options.globalContext);
     // initTimeout <= 0 (and NaN) means "one attempt, then onInitFailure"
     // (decision 8); normalize so every later check is `initTimeout > 0`.
     const initTimeout = options.initTimeout ?? DEFAULT_INIT_TIMEOUT;
@@ -1913,7 +1913,7 @@ export class Quonfig {
   withContext(contexts: Contexts): BoundQuonfig;
   withContext<T>(contexts: Contexts, fn: (rf: BoundQuonfig) => T): T;
   withContext<T>(contexts: Contexts, fn?: (rf: BoundQuonfig) => T): BoundQuonfig | T {
-    const bound = new BoundQuonfig(this, mergeContexts(this.globalContext, contexts));
+    const bound = new BoundQuonfig(this, ownedContexts(this.globalContext, contexts));
     return fn ? fn(bound) : bound;
   }
 

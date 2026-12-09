@@ -42,38 +42,21 @@ function toString(v: any): string {
   return String(v);
 }
 
-// A criterion's string list, converted once per installed valueToMatch object
-// instead of on every evaluation. Installed configs are replaced, never
-// mutated, so the conversion cannot go stale; the cached array is only read.
-const stringListCache = new WeakMap<object, string[]>();
-
+// A criterion's string list. When every item is already a string (the usual
+// case) the conversion would only copy the array, so the installed array is
+// used as is. Nothing is cached: an installed config changed in place (via
+// rawConfig, or the caller's own datafile object) is read as it is now. The
+// callers only read the list.
 function getStringList(v: Value | undefined): string[] | undefined {
   if (v === undefined || v === null) return undefined;
-  if (Array.isArray(v.value)) {
-    let list = stringListCache.get(v);
-    if (list === undefined) {
-      list = v.value.map((item: any) => toString(item));
-      stringListCache.set(v, list);
+  const items = v.value;
+  if (Array.isArray(items)) {
+    for (let i = 0; i < items.length; i++) {
+      if (typeof items[i] !== "string") return items.map((item: any) => toString(item));
     }
-    return list;
+    return items as string[];
   }
   return undefined;
-}
-
-// The same list as a Set, for PROP_IS_ONE_OF / PROP_IS_NOT_ONE_OF: Set.has
-// uses SameValueZero, the same equality as Array.includes, without the
-// linear scan of a long list (user.key one of 50 accounts).
-const stringSetCache = new WeakMap<object, Set<string>>();
-
-function getStringSet(v: Value | undefined): Set<string> | undefined {
-  const list = getStringList(v);
-  if (list === undefined) return undefined;
-  let set = stringSetCache.get(v!);
-  if (set === undefined) {
-    set = new Set(list);
-    stringSetCache.set(v!, set);
-  }
-  return set;
 }
 
 // PROP_MATCHES patterns, compiled once per pattern instead of on every
@@ -237,19 +220,22 @@ export function evaluateCriterion(
     case OP_PROP_IS_ONE_OF:
     case OP_PROP_IS_NOT_ONE_OF: {
       if (contextExists && matchValue !== undefined) {
-        const matchStrings = getStringSet(matchValue);
+        const matchStrings = getStringList(matchValue);
         if (matchStrings !== undefined) {
-          // toStringSlice(contextValue), without building the array.
+          // toStringSlice(contextValue), without building the array. A hole
+          // in a sparse array stayed a hole in toStringSlice's map() and
+          // matched nothing, so it is skipped here.
           let matchFound = false;
           if (Array.isArray(contextValue)) {
-            for (const item of contextValue) {
-              if (matchStrings.has(toString(item))) {
+            for (let i = 0; i < contextValue.length; i++) {
+              if (!(i in contextValue)) continue;
+              if (matchStrings.includes(toString(contextValue[i]))) {
                 matchFound = true;
                 break;
               }
             }
           } else if (contextValue !== null && contextValue !== undefined) {
-            matchFound = matchStrings.has(toString(contextValue));
+            matchFound = matchStrings.includes(toString(contextValue));
           }
           return matchFound === (criterion.operator === OP_PROP_IS_ONE_OF);
         }

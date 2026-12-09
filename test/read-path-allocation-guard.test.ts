@@ -10,8 +10,11 @@
  *   Object.entries calls: the snapshot and the old shapes walk both use it,
  *   the fast paths do not)
  * - no RegExp built per evaluation (counted with a construct trap)
- * - no per-call context copy (counted as reads of a getter-backed context:
- *   a spread copy reads every field on every call)
+ * - the per-call context copied exactly once per read (counted as reads of a
+ *   getter-backed context), and the globalContext / withContext binding not
+ *   copied at all (checked by identity in what the evaluator receives)
+ * - no Evaluation pushed for a read the summary collector drops
+ * - no property-name slice and no string-list map() per evaluation
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -180,7 +183,7 @@ describe.each<Telemetry>(["off", "default"])("read path, telemetry %s (qfg-hcu43
     expect(constructed).toBeLessThanOrEqual(2);
   });
 
-  it("copies no per-call context", async () => {
+  it("copies the per-call context once per read, and the stored contexts never", async () => {
     const q = await client(t);
     let fieldReads = 0;
     const user = () => {
@@ -196,15 +199,78 @@ describe.each<Telemetry>(["off", "default"])("read path, telemetry %s (qfg-hcu43
       }
       return ctx;
     };
+    const seen: Contexts[] = [];
+    const evaluator = (q as any).evaluator;
+    const original = evaluator.evaluateConfig.bind(evaluator);
+    vi.spyOn(evaluator, "evaluateConfig").mockImplementation((...args: any[]) => {
+      seen.push(args[2]);
+      return original(...args);
+    });
+    const bound = q.withContext({ org: { key: "o-1" } });
+    const global = (q as any).globalContext as Contexts;
+    const boundSet = (bound as any).boundContexts as Contexts;
+
     q.getBool("flag", { user: user() } as Contexts); // first read records shapes/examples
+    bound.getBool("flag", { user: user() } as Contexts);
     fieldReads = 0;
-    for (let i = 0; i < N; i++) q.getBool("flag", { user: user() } as Contexts);
+    seen.length = 0;
+    for (let i = 0; i < N; i++) {
+      q.getBool("flag", { user: user() } as Contexts);
+      bound.getBool("flag", { user: user() } as Contexts);
+      bound.getBool("flag");
+    }
     await q.close();
 
-    // Evaluation reads user.email (twice: two PROP_MATCHES rules) and
-    // user.plan; default telemetry adds user.key for the example dedup key.
-    // A spread copy would read all five fields on every call.
-    const perRead = t === "off" ? 3 : 4;
-    expect(fieldReads).toBeLessThanOrEqual(N * perRead);
+    // The per-call context is copied exactly once per read, as in 2.3.0 (a
+    // spread reads each of its five fields once); evaluation and telemetry
+    // read the copy, so they add no getter calls.
+    expect(fieldReads).toBe(2 * N * 5);
+    // The globalContext and a withContext binding are the SDK's own copies:
+    // evaluation sees them as they are, no copy per read (and a bound read
+    // does not merge twice).
+    expect(seen).toHaveLength(3 * N);
+    for (let i = 0; i < seen.length; i++) {
+      expect(seen[i]!.app).toBe(i % 3 === 0 ? global.app : boundSet.app);
+      if (i % 3 !== 0) expect(seen[i]!.org).toBe(boundSet.org);
+    }
+  });
+
+  it("builds no Evaluation for a read the summary collector would drop", async () => {
+    const q = await client(t);
+    const summaries = (q as any).evaluationSummaries;
+    q.getString("log-level.app", { request: { status: 200 } });
+    q.getBool("flag", { user: { plan: "free" } });
+    const push = vi.spyOn(summaries, "push");
+    for (let i = 0; i < N; i++) {
+      q.getString("log-level.app", { request: { status: 200 } });
+      q.getBool("flag", { user: { plan: "free" } });
+    }
+    await q.close();
+
+    // log_level configs are never summarised; with summaries off nothing is.
+    expect(push.mock.calls.length).toBe(t === "off" ? 0 : N);
+    for (const call of push.mock.calls) expect((call[0] as any).configKey).toBe("flag");
+  });
+
+  it("slices no property name and copies no string list per evaluation", async () => {
+    const q = await client(t);
+    const read = () => {
+      q.getString("log-level.app", { request: { status: 200, method: "GET", route: "x" } });
+      q.getBool("flag", { user: { email: "someone@x.test", plan: "free" } });
+    };
+    read();
+    const slice = vi.spyOn(String.prototype, "slice");
+    const map = vi.spyOn(Array.prototype, "map");
+    for (let i = 0; i < N; i++) read();
+    const slices = slice.mock.calls.length;
+    const maps = map.mock.calls.length;
+    slice.mockRestore();
+    map.mockRestore();
+    await q.close();
+
+    // Per read pair: 6 criteria with a dotted property name (each sliced
+    // twice before the split cache) and 2 string lists (each map()ped).
+    expect(slices).toBe(0);
+    expect(maps).toBe(0);
   });
 });

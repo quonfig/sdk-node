@@ -78,41 +78,54 @@ export function mergeContexts(...sets: (Contexts | undefined)[]): Contexts {
 }
 
 /**
- * The per-read form of `mergeContexts(base, top)`: the same named contexts,
- * in the same key order, with the same "a later named context replaces the
- * whole earlier one" rule, but without copying each named context.
- *
- * Only for a merge that lives for one read (evaluation and the telemetry
- * collectors, which never write to it and never keep it: example contexts are
- * snapshotted). Anything stored (globalContext, a BoundQuonfig's contexts)
- * still goes through `mergeContexts`, which copies, so a caller mutating its
- * object afterwards cannot change what was bound.
- *
- * `base` must already be a merged set (`mergeContexts` output): its named
- * contexts are plain copies. A named context in `top` is used as is when it is
- * a plain object (an object literal or JSON data). Anything else is copied
- * with a spread, exactly as `mergeContexts` would, so a class instance, an
- * array or null looks the same to the evaluator as before.
+ * Context sets the SDK made and keeps to itself: `ownedContexts` output (the
+ * client's globalContext, a withContext binding) and `layerContexts` output.
+ * Every named context in one of them is a spread copy, so it holds only
+ * enumerable data fields, and no caller holds a reference to it. Reading it
+ * directly is the same as reading another spread copy of it.
  */
-export function layerContexts(base: Contexts, top: Contexts | undefined): Contexts {
-  if (top === undefined) return base;
-  const topNames = Object.keys(top);
-  if (topNames.length === 0) return base;
+const ownedSets = new WeakSet<Contexts>();
 
-  const result: Contexts = {};
-  for (const name in base) {
-    if (Object.prototype.hasOwnProperty.call(base, name)) result[name] = base[name]!;
-  }
-  for (let i = 0; i < topNames.length; i++) {
-    const name = topNames[i]!;
-    const ctx = top[name];
-    result[name] = isPlainObject(ctx) ? ctx : { ...(ctx as object) };
-  }
+/** `mergeContexts`, marked as SDK-owned for `layerContexts`. Only for a merge
+ *  the SDK stores and never hands out. */
+export function ownedContexts(...sets: (Contexts | undefined)[]): Contexts {
+  const result = mergeContexts(...sets);
+  ownedSets.add(result);
   return result;
 }
 
-function isPlainObject(v: unknown): v is Record<string, ContextValue> {
-  return v !== null && typeof v === "object" && Object.getPrototypeOf(v) === Object.prototype;
+/**
+ * The per-read form of `mergeContexts(base, top)`: the same named contexts,
+ * in the same key order, with the same "a later named context replaces the
+ * whole earlier one" rule, and the same values seen by every lookup.
+ *
+ * A named context from a set the SDK owns (see `ownedSets`) is used as is:
+ * it is already a spread copy nobody else can change. Any other named
+ * context (the caller's own objects) is spread-copied exactly as
+ * `mergeContexts` does, so getters run once per read, a throwing getter
+ * fails the read, and non-enumerable fields stay invisible.
+ *
+ * Only for a merge that lives for one read (evaluation and the telemetry
+ * collectors never write to it or keep it: example contexts are snapshotted).
+ * `passOn` marks the result as SDK-owned, for a BoundQuonfig read that hands
+ * it straight to the client, which layers the globalContext under it.
+ */
+export function layerContexts(base: Contexts, top: Contexts | undefined, passOn = false): Contexts {
+  const baseOwned = ownedSets.has(base);
+  if (top === undefined && baseOwned) return base;
+
+  const result: Contexts = {};
+  copyInto(result, base, baseOwned);
+  if (top !== undefined) copyInto(result, top, ownedSets.has(top));
+  if (passOn) ownedSets.add(result);
+  return result;
+}
+
+function copyInto(result: Contexts, cs: Contexts, owned: boolean): void {
+  for (const name in cs) {
+    if (!Object.prototype.hasOwnProperty.call(cs, name)) continue;
+    result[name] = owned ? cs[name]! : { ...cs[name] };
+  }
 }
 
 /**
