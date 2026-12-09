@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+No change to the library: tests, a benchmark runner and CI only (qfg-hcu43.3).
+
+- Tests: `test/golden-corpus.test.ts` replays integration-test-data's golden evaluation corpus
+  (`corpus/golden-v1`, 20,000 cases, 160,000 reads) through the public client with telemetry at its
+  default settings, and pins the SHA-256 of this SDK's own outputs (`test/golden/golden-v1.sha256`,
+  made on 2.3.0). `GOLDEN_V1_DUMP=<file>` writes the full output stream; differences from the
+  corpus's expected outputs go to a report (`GOLDEN_V1_REPORT=<file>`) and never fail the test.
+- Benchmarks: `npm run bench` runs integration-test-data's `bench/` scenarios through the public
+  typed getters and prints one JSON line per scenario, case, telemetry setting and context mode. Run
+  by hand; not a CI gate.
+- CI: integration-test-data pin bumped to `v2026.12.09` in every workflow.
+
 ## 2.3.0 - 2026-11-30
 
 Secrets in the `qf1` format (qfg-8seuf.8, qfg-8seuf). Store secrets in your workspace's `secrets/`
