@@ -1,4 +1,5 @@
 import type { ContextShape, Contexts, ContextUploadMode, TelemetryEvent } from "../types";
+import { contextTelemetryFastPath } from "./fastPath";
 
 /**
  * Collects context shapes (field names + types) for telemetry reporting.
@@ -22,7 +23,55 @@ export class ContextShapeCollector {
 
   push(contexts: Contexts): void {
     if (!this.enabled) return;
+    if (!contextTelemetryFastPath.enabled) {
+      this.pushOriginal(contexts);
+      return;
+    }
 
+    // Same records, in the same order, as pushOriginal: walk each named
+    // context's own enumerable fields, but look the shape up once per context
+    // instead of once per field, and read a field's value only when it is new
+    // (the common read repeats fields that are already recorded).
+    for (const name of Object.keys(contexts)) {
+      const ctx = contexts[name] as Record<string, unknown>;
+      let shape = this.data.get(name);
+      if (
+        ctx !== null &&
+        typeof ctx === "object" &&
+        Object.getPrototypeOf(ctx) === Object.prototype
+      ) {
+        for (const key in ctx) {
+          if (!Object.prototype.hasOwnProperty.call(ctx, key)) continue;
+          if (shape !== undefined && shape[key] !== undefined) continue;
+          shape = this.record(name, shape, key, ctx[key]);
+        }
+      } else {
+        // Not a plain object (or null/undefined, which throws here exactly as
+        // Object.entries does in pushOriginal): the original walk.
+        for (const [key, value] of Object.entries(ctx)) {
+          if (shape !== undefined && shape[key] !== undefined) continue;
+          shape = this.record(name, shape, key, value);
+        }
+      }
+    }
+  }
+
+  private record(
+    name: string,
+    shape: Record<string, number> | undefined,
+    key: string,
+    value: unknown
+  ): Record<string, number> | undefined {
+    if (this.fieldCount >= this.maxDataSize) return shape;
+    const next = shape ?? {};
+    next[key] = fieldTypeForValue(value);
+    this.data.set(name, next);
+    this.fieldCount++;
+    return next;
+  }
+
+  /** The original walk, kept for the differential test (fastPath.ts). */
+  private pushOriginal(contexts: Contexts): void {
     for (const [name, ctx] of Object.entries(contexts)) {
       for (const [key, value] of Object.entries(ctx)) {
         const shape = this.data.get(name);
