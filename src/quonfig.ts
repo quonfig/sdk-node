@@ -39,7 +39,7 @@ import {
 } from "./transport";
 import { computeReason, ReasonStatic, ReasonTargetingMatch, ReasonSplit } from "./reason";
 import { SSEConnection, type EventSourceFactory, type SupervisorCounters } from "./sse";
-import { mergeContexts } from "./context";
+import { layerContexts, mergeContexts, ownedContexts } from "./context";
 import { normalizeLogger, type NormalizedLogger } from "./sdkLogger";
 import { parseLevel, shouldLog } from "./logger";
 import { InvalidDurationError } from "./duration";
@@ -242,7 +242,7 @@ export class BoundQuonfig {
   }
 
   get(key: string, contexts?: Contexts, defaultValue?: any): any {
-    return this.client.get(key, mergeContexts(this.boundContexts, contexts), defaultValue);
+    return this.client.get(key, this.scope(contexts), defaultValue);
   }
 
   getString(key: string, contexts?: Contexts): string | undefined;
@@ -297,36 +297,38 @@ export class BoundQuonfig {
     return this.client.getJSON(key, this.scope(contexts), defaultValue);
   }
 
+  // The contexts for one read: bound, then per-call (see layerContexts: the
+  // bound set is not copied again when withContext made it).
   private scope(contexts?: Contexts): Contexts {
-    return mergeContexts(this.boundContexts, contexts);
+    return layerContexts(this.boundContexts, contexts, true);
   }
 
   getBoolDetails(key: string, contexts?: Contexts): EvaluationDetails<boolean> {
-    return this.client.getBoolDetails(key, mergeContexts(this.boundContexts, contexts));
+    return this.client.getBoolDetails(key, this.scope(contexts));
   }
 
   getStringDetails(key: string, contexts?: Contexts): EvaluationDetails<string> {
-    return this.client.getStringDetails(key, mergeContexts(this.boundContexts, contexts));
+    return this.client.getStringDetails(key, this.scope(contexts));
   }
 
   getNumberDetails(key: string, contexts?: Contexts): EvaluationDetails<number> {
-    return this.client.getNumberDetails(key, mergeContexts(this.boundContexts, contexts));
+    return this.client.getNumberDetails(key, this.scope(contexts));
   }
 
   getStringListDetails(key: string, contexts?: Contexts): EvaluationDetails<string[]> {
-    return this.client.getStringListDetails(key, mergeContexts(this.boundContexts, contexts));
+    return this.client.getStringListDetails(key, this.scope(contexts));
   }
 
   getJSONDetails(key: string, contexts?: Contexts): EvaluationDetails<unknown> {
-    return this.client.getJSONDetails(key, mergeContexts(this.boundContexts, contexts));
+    return this.client.getJSONDetails(key, this.scope(contexts));
   }
 
   evaluateDetails(key: string, contexts?: Contexts): StoredEvaluationDetails {
-    return this.client.evaluateDetails(key, mergeContexts(this.boundContexts, contexts));
+    return this.client.evaluateDetails(key, this.scope(contexts));
   }
 
   isEnabled(key: string, contexts?: Contexts): boolean {
-    return this.client.isEnabled(key, mergeContexts(this.boundContexts, contexts));
+    return this.client.isEnabled(key, this.scope(contexts));
   }
 
   /** @deprecated Use `isEnabled` instead. Kept for backwards compatibility with the Reforge launch SDK and earlier Quonfig releases. */
@@ -355,7 +357,7 @@ export class BoundQuonfig {
   }): boolean {
     return this.client.shouldLog({
       ...(args as any),
-      contexts: mergeContexts(this.boundContexts, args.contexts),
+      contexts: this.scope(args.contexts),
     });
   }
 
@@ -370,7 +372,7 @@ export class BoundQuonfig {
   withContext(contexts: Contexts): BoundQuonfig;
   withContext<T>(contexts: Contexts, fn: (rf: BoundQuonfig) => T): T;
   withContext<T>(contexts: Contexts, fn?: (rf: BoundQuonfig) => T): BoundQuonfig | T {
-    const bound = new BoundQuonfig(this.client, mergeContexts(this.boundContexts, contexts));
+    const bound = new BoundQuonfig(this.client, ownedContexts(this.boundContexts, contexts));
     return fn ? fn(bound) : bound;
   }
 
@@ -598,7 +600,7 @@ export class Quonfig {
     const devContext = devContextEnabled
       ? loadQuonfigUserContext(this.apiUrls, options.logger)
       : undefined;
-    this.globalContext = mergeContexts(devContext, options.globalContext);
+    this.globalContext = ownedContexts(devContext, options.globalContext);
     // initTimeout <= 0 (and NaN) means "one attempt, then onInitFailure"
     // (decision 8); normalize so every later check is `initTimeout > 0`.
     const initTimeout = options.initTimeout ?? DEFAULT_INIT_TIMEOUT;
@@ -1598,12 +1600,19 @@ export class Quonfig {
   private resolveForRead(
     key: string,
     contexts: Contexts | undefined,
-    storedFormRead = false
+    storedFormRead = false,
+    withEvaluation = false
   ):
     | { kind: "absent" }
     | { kind: "error"; error: unknown }
-    | { kind: "ok"; value: Value; evaluation: Evaluation; hashPropertyMissing: boolean } {
-    const mergedContexts = mergeContexts(this.globalContext, contexts);
+    | {
+        kind: "ok";
+        value: Value;
+        /** Built when `withEvaluation` (details reads) or for eval summaries. */
+        evaluation: Evaluation | undefined;
+        hashPropertyMissing: boolean;
+      } {
+    const mergedContexts = layerContexts(this.globalContext, contexts);
     const config = this.store.get(key);
     if (config === undefined) return { kind: "absent" };
 
@@ -1639,17 +1648,23 @@ export class Quonfig {
       unwrapped = resolved.value;
     }
 
-    const evaluation: Evaluation = {
-      configId: config.id,
-      configKey: config.key,
-      configType: config.type,
-      unwrappedValue: unwrapped as GetValue,
-      reportableValue: reportableValue,
-      ruleIndex: match.ruleIndex,
-      weightedValueIndex: match.weightedValueIndex >= 0 ? match.weightedValueIndex : undefined,
-      reason: computeReason(match, config),
-    };
-    this.evaluationSummaries.push(evaluation, summaryValueRef(match, resolved));
+    // A typed getter only needs the Evaluation for eval summaries, and the
+    // summary collector ignores log_level configs (and everything when it is
+    // off), so skip building it (and computing the reason) in those cases.
+    let evaluation: Evaluation | undefined;
+    if (withEvaluation || (config.type !== "log_level" && this.evaluationSummaries.isEnabled())) {
+      evaluation = {
+        configId: config.id,
+        configKey: config.key,
+        configType: config.type,
+        unwrappedValue: unwrapped as GetValue,
+        reportableValue: reportableValue,
+        ruleIndex: match.ruleIndex,
+        weightedValueIndex: match.weightedValueIndex >= 0 ? match.weightedValueIndex : undefined,
+        reason: computeReason(match, config),
+      };
+      this.evaluationSummaries.push(evaluation, summaryValueRef(match, resolved));
+    }
     return {
       kind: "ok",
       value: resolved,
@@ -1898,7 +1913,7 @@ export class Quonfig {
   withContext(contexts: Contexts): BoundQuonfig;
   withContext<T>(contexts: Contexts, fn: (rf: BoundQuonfig) => T): T;
   withContext<T>(contexts: Contexts, fn?: (rf: BoundQuonfig) => T): BoundQuonfig | T {
-    const bound = new BoundQuonfig(this, mergeContexts(this.globalContext, contexts));
+    const bound = new BoundQuonfig(this, ownedContexts(this.globalContext, contexts));
     return fn ? fn(bound) : bound;
   }
 
@@ -2055,7 +2070,7 @@ export class Quonfig {
       // An untyped read (evaluateDetails) keeps the stored form: no type
       // check, no parse validation, so a malformed value is still reported.
       const untyped = requestedType === undefined;
-      const result = this.resolveForRead(key, contexts, untyped);
+      const result = this.resolveForRead(key, contexts, untyped, true);
       if (result.kind === "absent") {
         return {
           value: undefined,
@@ -2069,7 +2084,7 @@ export class Quonfig {
         const value = untyped
           ? storedForm(key, result.value)
           : convertTyped(key, result.value, requestedType);
-        const reasonNum = result.evaluation.reason;
+        const reasonNum = result.evaluation!.reason;
         const reason: EvaluationReason =
           reasonNum === ReasonStatic
             ? "STATIC"

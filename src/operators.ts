@@ -42,20 +42,43 @@ function toString(v: any): string {
   return String(v);
 }
 
-function toStringSlice(v: any): string[] {
-  if (v === null || v === undefined) return [];
-  if (Array.isArray(v)) {
-    return v.map((item) => toString(item));
-  }
-  return [toString(v)];
-}
-
+// A criterion's string list. When every item is already a string (the usual
+// case) the conversion would only copy the array, so the installed array is
+// used as is. Nothing is cached: an installed config changed in place (via
+// rawConfig, or the caller's own datafile object) is read as it is now. The
+// callers only read the list.
 function getStringList(v: Value | undefined): string[] | undefined {
   if (v === undefined || v === null) return undefined;
-  if (Array.isArray(v.value)) {
-    return v.value.map((item: any) => toString(item));
+  const items = v.value;
+  if (Array.isArray(items)) {
+    for (let i = 0; i < items.length; i++) {
+      if (typeof items[i] !== "string") return items.map((item: any) => toString(item));
+    }
+    return items as string[];
   }
   return undefined;
+}
+
+// PROP_MATCHES patterns, compiled once per pattern instead of on every
+// evaluation. null marks a pattern that does not compile: it evaluates to
+// false, exactly as the per-call try/catch did, and is only ever compiled at
+// evaluation time, never at install. The patterns carry no flags, so test()
+// keeps no lastIndex state and a shared RegExp is safe.
+const REGEX_CACHE_MAX = 1000;
+const regexCache = new Map<string, RegExp | null>();
+
+function compiledPattern(pattern: string): RegExp | null {
+  let re = regexCache.get(pattern);
+  if (re === undefined) {
+    try {
+      re = new RegExp(pattern);
+    } catch {
+      re = null;
+    }
+    if (regexCache.size >= REGEX_CACHE_MAX) regexCache.clear();
+    regexCache.set(pattern, re);
+  }
+  return re;
 }
 
 function isString(v: any): v is string {
@@ -139,10 +162,6 @@ function dateToMillis(val: any): number | undefined {
   return undefined;
 }
 
-function stringInSlice(s: string, list: string[]): boolean {
-  return list.includes(s);
-}
-
 function startsWithAny(prefixes: string[], target: string): boolean {
   return prefixes.some((p) => target.startsWith(p));
 }
@@ -203,13 +222,20 @@ export function evaluateCriterion(
       if (contextExists && matchValue !== undefined) {
         const matchStrings = getStringList(matchValue);
         if (matchStrings !== undefined) {
-          const contextStrings = toStringSlice(contextValue);
+          // toStringSlice(contextValue), without building the array. A hole
+          // in a sparse array stayed a hole in toStringSlice's map() and
+          // matched nothing, so it is skipped here.
           let matchFound = false;
-          for (const cv of contextStrings) {
-            if (stringInSlice(cv, matchStrings)) {
-              matchFound = true;
-              break;
+          if (Array.isArray(contextValue)) {
+            for (let i = 0; i < contextValue.length; i++) {
+              if (!(i in contextValue)) continue;
+              if (matchStrings.includes(toString(contextValue[i]))) {
+                matchFound = true;
+                break;
+              }
             }
+          } else if (contextValue !== null && contextValue !== undefined) {
+            matchFound = matchStrings.includes(toString(contextValue));
           }
           return matchFound === (criterion.operator === OP_PROP_IS_ONE_OF);
         }
@@ -264,12 +290,15 @@ export function evaluateCriterion(
         isString(contextValue) &&
         isString(matchValue.value)
       ) {
-        try {
-          const re = new RegExp(matchValue.value);
-          const matched = re.test(contextValue);
-          return matched === (criterion.operator === OP_PROP_MATCHES);
-        } catch {
-          // Invalid regex
+        const re = compiledPattern(matchValue.value);
+        if (re !== null) {
+          // An invalid regex (re === null) falls through to false.
+          try {
+            const matched = re.test(contextValue);
+            return matched === (criterion.operator === OP_PROP_MATCHES);
+          } catch {
+            // test() failed: false, as before
+          }
         }
       }
       return false;

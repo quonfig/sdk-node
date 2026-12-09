@@ -1,5 +1,6 @@
 import type { Contexts, ContextUploadMode, ExampleContextEntry, TelemetryEvent } from "../types";
 import { EXAMPLE_CONTEXT_SEEN_CAP } from "./transportQueue";
+import { contextTelemetryFastPath } from "./fastPath";
 
 /**
  * Collects example contexts for telemetry reporting.
@@ -37,6 +38,26 @@ export class ExampleContextCollector {
   push(contexts: Contexts): void {
     if (!this.enabled) return;
     if (this.data.length >= this.maxDataSize) return;
+
+    // Fast path: most reads repeat a context that was recorded within the
+    // rate-limit window, or one with no key at all. When the grouped key can
+    // be read straight off the live contexts (and is provably the key the
+    // snapshot below would produce), answer those cases without the deep
+    // copy. Anything else falls through to the original path unchanged.
+    if (contextTelemetryFastPath.enabled) {
+      const liveKey = liveGroupedKey(contexts);
+      if (liveKey !== undefined) {
+        if (liveKey.length === 0) {
+          contextTelemetryFastPath.exampleSkips++;
+          return;
+        }
+        const seenAt = this.seen.get(liveKey);
+        if (seenAt !== undefined && Date.now() - seenAt < this.rateLimitMs) {
+          contextTelemetryFastPath.exampleSkips++;
+          return;
+        }
+      }
+    }
 
     const snapshot = snapshotContexts(contexts);
     const key = this.groupedKey(snapshot);
@@ -117,6 +138,58 @@ export class ExampleContextCollector {
       }
     }
   }
+}
+
+/**
+ * `groupedKey(snapshotContexts(contexts))` computed on the live contexts
+ * without copying them, or undefined when that cannot be shown to give the
+ * same string; the caller then takes the original path.
+ *
+ * It is the same key when every named context is a plain object with no
+ * `toJSON` (the snapshot copies such an object field by field, so its `key`
+ * and `trackingId` come through unchanged) and the key value is a string,
+ * number, boolean, null or absent (the snapshot keeps those as they are, and
+ * groupedKey stringifies them the same way). An object, function, symbol or
+ * BigInt key, or any other kind of named context, returns undefined.
+ */
+function liveGroupedKey(contexts: Contexts): string | undefined {
+  let parts: string[] | undefined;
+  for (const name in contexts) {
+    if (!Object.prototype.hasOwnProperty.call(contexts, name)) continue;
+    const ctx = contexts[name] as Record<string, unknown> | null | undefined;
+    if (
+      ctx === null ||
+      typeof ctx !== "object" ||
+      Object.getPrototypeOf(ctx) !== Object.prototype ||
+      ctx.toJSON !== undefined
+    ) {
+      return undefined;
+    }
+    const raw = ctx["key"] ?? ctx["trackingId"];
+    let part: string | undefined;
+    switch (typeof raw) {
+      case "string":
+        part = raw;
+        break;
+      case "undefined":
+        continue;
+      case "number":
+      case "boolean":
+        part = JSON.stringify(raw);
+        break;
+      case "object":
+        if (raw !== null) return undefined;
+        part = "null";
+        break;
+      default:
+        return undefined;
+    }
+    if (part.length === 0) continue;
+    (parts ??= []).push(part);
+  }
+  if (parts === undefined) return "";
+  if (parts.length === 1) return parts[0]!;
+  return parts.sort().join("|");
 }
 
 /**
