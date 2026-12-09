@@ -78,6 +78,44 @@ export function mergeContexts(...sets: (Contexts | undefined)[]): Contexts {
 }
 
 /**
+ * The per-read form of `mergeContexts(base, top)`: the same named contexts,
+ * in the same key order, with the same "a later named context replaces the
+ * whole earlier one" rule, but without copying each named context.
+ *
+ * Only for a merge that lives for one read (evaluation and the telemetry
+ * collectors, which never write to it and never keep it: example contexts are
+ * snapshotted). Anything stored (globalContext, a BoundQuonfig's contexts)
+ * still goes through `mergeContexts`, which copies, so a caller mutating its
+ * object afterwards cannot change what was bound.
+ *
+ * `base` must already be a merged set (`mergeContexts` output): its named
+ * contexts are plain copies. A named context in `top` is used as is when it is
+ * a plain object (an object literal or JSON data). Anything else is copied
+ * with a spread, exactly as `mergeContexts` would, so a class instance, an
+ * array or null looks the same to the evaluator as before.
+ */
+export function layerContexts(base: Contexts, top: Contexts | undefined): Contexts {
+  if (top === undefined) return base;
+  const topNames = Object.keys(top);
+  if (topNames.length === 0) return base;
+
+  const result: Contexts = {};
+  for (const name in base) {
+    if (Object.prototype.hasOwnProperty.call(base, name)) result[name] = base[name]!;
+  }
+  for (let i = 0; i < topNames.length; i++) {
+    const name = topNames[i]!;
+    const ctx = top[name];
+    result[name] = isPlainObject(ctx) ? ctx : { ...ctx };
+  }
+  return result;
+}
+
+function isPlainObject(v: unknown): v is Record<string, ContextValue> {
+  return v !== null && typeof v === "object" && Object.getPrototypeOf(v) === Object.prototype;
+}
+
+/**
  * Get context value with support for magic properties.
  * "prefab.current-time" and "quonfig.current-time" return current UTC millis.
  */

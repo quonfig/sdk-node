@@ -39,7 +39,7 @@ import {
 } from "./transport";
 import { computeReason, ReasonStatic, ReasonTargetingMatch, ReasonSplit } from "./reason";
 import { SSEConnection, type EventSourceFactory, type SupervisorCounters } from "./sse";
-import { mergeContexts } from "./context";
+import { layerContexts, mergeContexts } from "./context";
 import { normalizeLogger, type NormalizedLogger } from "./sdkLogger";
 import { parseLevel, shouldLog } from "./logger";
 import { InvalidDurationError } from "./duration";
@@ -242,7 +242,7 @@ export class BoundQuonfig {
   }
 
   get(key: string, contexts?: Contexts, defaultValue?: any): any {
-    return this.client.get(key, mergeContexts(this.boundContexts, contexts), defaultValue);
+    return this.client.get(key, this.scope(contexts), defaultValue);
   }
 
   getString(key: string, contexts?: Contexts): string | undefined;
@@ -297,36 +297,38 @@ export class BoundQuonfig {
     return this.client.getJSON(key, this.scope(contexts), defaultValue);
   }
 
+  // The contexts for one read: bound, then per-call. Not stored, so no copy
+  // (see layerContexts); withContext below still copies what it binds.
   private scope(contexts?: Contexts): Contexts {
-    return mergeContexts(this.boundContexts, contexts);
+    return layerContexts(this.boundContexts, contexts);
   }
 
   getBoolDetails(key: string, contexts?: Contexts): EvaluationDetails<boolean> {
-    return this.client.getBoolDetails(key, mergeContexts(this.boundContexts, contexts));
+    return this.client.getBoolDetails(key, this.scope(contexts));
   }
 
   getStringDetails(key: string, contexts?: Contexts): EvaluationDetails<string> {
-    return this.client.getStringDetails(key, mergeContexts(this.boundContexts, contexts));
+    return this.client.getStringDetails(key, this.scope(contexts));
   }
 
   getNumberDetails(key: string, contexts?: Contexts): EvaluationDetails<number> {
-    return this.client.getNumberDetails(key, mergeContexts(this.boundContexts, contexts));
+    return this.client.getNumberDetails(key, this.scope(contexts));
   }
 
   getStringListDetails(key: string, contexts?: Contexts): EvaluationDetails<string[]> {
-    return this.client.getStringListDetails(key, mergeContexts(this.boundContexts, contexts));
+    return this.client.getStringListDetails(key, this.scope(contexts));
   }
 
   getJSONDetails(key: string, contexts?: Contexts): EvaluationDetails<unknown> {
-    return this.client.getJSONDetails(key, mergeContexts(this.boundContexts, contexts));
+    return this.client.getJSONDetails(key, this.scope(contexts));
   }
 
   evaluateDetails(key: string, contexts?: Contexts): StoredEvaluationDetails {
-    return this.client.evaluateDetails(key, mergeContexts(this.boundContexts, contexts));
+    return this.client.evaluateDetails(key, this.scope(contexts));
   }
 
   isEnabled(key: string, contexts?: Contexts): boolean {
-    return this.client.isEnabled(key, mergeContexts(this.boundContexts, contexts));
+    return this.client.isEnabled(key, this.scope(contexts));
   }
 
   /** @deprecated Use `isEnabled` instead. Kept for backwards compatibility with the Reforge launch SDK and earlier Quonfig releases. */
@@ -355,7 +357,7 @@ export class BoundQuonfig {
   }): boolean {
     return this.client.shouldLog({
       ...(args as any),
-      contexts: mergeContexts(this.boundContexts, args.contexts),
+      contexts: this.scope(args.contexts),
     });
   }
 
@@ -1603,7 +1605,7 @@ export class Quonfig {
     | { kind: "absent" }
     | { kind: "error"; error: unknown }
     | { kind: "ok"; value: Value; evaluation: Evaluation; hashPropertyMissing: boolean } {
-    const mergedContexts = mergeContexts(this.globalContext, contexts);
+    const mergedContexts = layerContexts(this.globalContext, contexts);
     const config = this.store.get(key);
     if (config === undefined) return { kind: "absent" };
 
