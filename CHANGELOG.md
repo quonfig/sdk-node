@@ -1,19 +1,25 @@
 # Changelog
 
-## Unreleased
+## 2.3.1 - 2026-12-10
+
+Faster flag and config reads. No behaviour or API change: every getter returns the same values and
+sends the same telemetry as 2.3.0.
 
 ### Performance
 
 - Faster typed reads, with the same results and the same telemetry (qfg-hcu43.3). On the shared
   benchmark's log-level and targeted-flag scenarios, a read now allocates 55-80% less and runs about
-  2-3x faster at default telemetry settings (log-level headline case: 1,765 -> 517 ns). A read no
-  longer copies the global context or a `withContext` binding (a per-call context is still copied
-  once per read, as before), merges twice on a bound client, splits a property name, copies an
-  all-string list or compiles a `PROP_MATCHES` pattern on every evaluation, or builds evaluation
-  records that nothing uses. Example-context telemetry no longer deep-copies a context it has
-  already recorded in the current hour, and the context-shape collector reads only fields it has not
-  seen. The golden-corpus output hash is unchanged, and a differential test checks that flushed
-  telemetry is byte-identical with and without the new telemetry fast paths.
+  2-3x faster at default telemetry settings. Measured before (2.3.0) and after, per call, on an M1
+  Max: log-level read 1,765 -> 517 ns and ~4.9 KB -> ~0.9 KB at default telemetry (826 -> 326 ns
+  with telemetry off); targeted flag 1,643 -> 739 ns and ~4.5 KB -> ~1.5 KB at default telemetry
+  (1,001 -> 578 ns off); targeted flag with a listed context 1,177 -> 411 ns. A read no longer
+  copies the global context or a `withContext` binding (a per-call context is still copied once per
+  read, as before), merges twice on a bound client, splits a property name, copies an all-string
+  list or compiles a `PROP_MATCHES` pattern on every evaluation, or builds evaluation records that
+  nothing uses. Example-context telemetry no longer deep-copies a context it has already recorded in
+  the current hour, and the context-shape collector reads only fields it has not seen. The
+  golden-corpus output hash is unchanged, and a differential test checks that flushed telemetry is
+  byte-identical with and without the new telemetry fast paths.
 
 ### Tests and tooling
 
