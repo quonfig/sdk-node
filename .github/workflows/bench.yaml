@@ -1,0 +1,133 @@
+name: Bench
+
+# Weekly benchmark run (qfg-hcu43.8). Runs scripts/bench.mjs against
+# integration-test-data's bench/ scenarios, keeps the JSON lines as an artifact,
+# writes a table to the run summary and posts the headline numbers to Slack.
+#
+# It records numbers and never gates anything: no pull_request, push or
+# workflow_call trigger, so it can never become a PR check or a required check.
+# The per-PR guard is the allocation/structural test suite, not this.
+# Wall-clock numbers from GitHub runners are for trend only.
+#
+# The bench reads the datadir workspace and posts telemetry to a local sink, so
+# it needs no api-delivery checkout and no QUONFIG_REPO_TOKEN.
+
+on:
+  schedule:
+    # Monday 10:30 UTC, after this repo's weekly full chaos run (09:00 UTC).
+    - cron: "30 10 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bench-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  bench:
+    name: Bench
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # The `secrets` context cannot be referenced in step `if:` conditions, so
+    # surface the webhook's presence as a job-level env var.
+    env:
+      HAS_SLACK_WEBHOOK: ${{ secrets.SLACK_CI_WEBHOOK != '' }}
+    steps:
+      - name: Checkout sdk-node
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: sdk-node
+
+      - name: Checkout integration-test-data
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: quonfig/integration-test-data
+          path: integration-test-data
+          # Must equal the pin in test.yaml, chaos.yaml and failover-chaos.yaml:
+          # test.yaml runs scripts/check-itd-refs.sh, which fails when they differ.
+          ref: v2026.12.09 # bench/ + corpus/golden-v1/ (qfg-hcu43)
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          # Newest entry in test.yaml's matrix.
+          node-version: "24"
+          cache: "npm"
+          cache-dependency-path: sdk-node/package-lock.json
+
+      - name: Install
+        working-directory: sdk-node
+        run: npm ci
+
+      - name: Run bench
+        working-directory: sdk-node
+        # npm run bench builds dist/ and runs the runner with --expose-gc.
+        run: npm run bench -- --out "$RUNNER_TEMP/bench.jsonl"
+
+      - name: Upload bench results
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bench-sdk-node-${{ github.run_id }}
+          path: ${{ runner.temp }}/bench.jsonl
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Write summary table
+        run: |
+          f="$RUNNER_TEMP/bench.jsonl"
+          {
+            echo "## sdk-node bench"
+            echo
+            jq -rs '.[0] | "\(.sdk_version) on \(.runtime), \(.cpu), scenarios v\(.scenarios_version), \(.date)"' "$f"
+            echo
+            echo "Runner timings are for trend only. bytes/op is an estimate (young-generation heap growth)."
+            echo
+            echo "| scenario | case | telemetry | context | ns/op | bytes/op |"
+            echo "|---|---|---|---|---:|---:|"
+            jq -r '"| \(.scenario) | \(.case) | \(.telemetry) | \(.context_mode) | \(.ns_per_op) | \(.bytes_per_op // "n/a") |"' "$f"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Post result to Slack
+        # Scheduled and hand-dispatched runs (the only triggers) report every
+        # result to #incoming-webhook via the org secret SLACK_CI_WEBHOOK.
+        if: always() && github.workflow == 'Bench'
+        env:
+          SLACK_WEBHOOK: ${{ secrets.SLACK_CI_WEBHOOK }}
+          STATUS: ${{ job.status }}
+          RUN_URL:
+            ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ "$HAS_SLACK_WEBHOOK" != "true" ]; then
+            echo "::error::SLACK_CI_WEBHOOK is not available to this run"
+            exit 1
+          fi
+          case "$STATUS" in
+            success) icon=":white_check_mark:" ;;
+            cancelled) icon=":heavy_minus_sign:" ;;
+            *) icon=":rotating_light:" ;;
+          esac
+          f="$RUNNER_TEMP/bench.jsonl"
+          sha="${GITHUB_SHA::7}"
+          version="unknown"
+          lines=""
+          if [ -s "$f" ]; then
+            version="$(jq -rs '.[0].sdk_version' "$f")"
+            lines="$(jq -rs '
+              [ .[]
+                | select(.telemetry == "default")
+                | select((.scenario == "log-level" and .case == "d")
+                    or (.scenario == "flag-targeted" and .case == "default")) ]
+              | sort_by(.scenario, .context_mode)
+              | map("\(.scenario)/\(.case) (telemetry default, context \(.context_mode)): ~\(.bytes_per_op // "n/a") B/op (estimate), \(.ns_per_op) ns/op")
+              | join("\n")' "$f")"
+          fi
+          text="${icon} *${GITHUB_REPOSITORY}* weekly bench (${GITHUB_EVENT_NAME}): *${STATUS}* <${RUN_URL}|view run>
+          sdk-node ${version} @ ${sha}"
+          if [ -n "$lines" ]; then
+            text="${text}
+          ${lines}
+          Runner timings are for trend only; see the run summary and artifact for every case."
+          fi
+          jq -n --arg text "$text" '{text: $text}' |
+            curl -sSf -X POST -H 'Content-type: application/json' --data @- "$SLACK_WEBHOOK"
