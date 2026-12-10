@@ -226,25 +226,6 @@ describe("get", () => {
     );
   });
 
-  it("a qf1 secret shadows a document with the same key in configs", async () => {
-    await withEnv(
-      {
-        QUONFIG_KEYSET: qf1TestKeyset("QUONFIG_KEYSET/1"),
-        QUONFIG_KEYSETX: qf1TestKeyset("QUONFIG_KEYSET_TEST/1"),
-        QUONFIG_KEYSET_TEST: qf1TestKeyset("QUONFIG_KEYSET_TEST/1"),
-        QUONFIG_KEYSET_TEST_PROD: qf1TestKeyset(
-          "QUONFIG_KEYSET_TEST_PROD/new",
-          "QUONFIG_KEYSET_TEST_PROD/old"
-        ),
-      },
-      async () => {
-        await withClient({}, (client) => {
-          expect(client.getString("qf1.secret.shadowed")).toBe("hello");
-        });
-      }
-    );
-  });
-
   it("qf1 secret on a keyset the environment does not hold returns the default", async () => {
     await withEnv(
       {
@@ -405,18 +386,6 @@ describe("get", () => {
         });
       }
     );
-  });
-
-  it("a value that still carries decryptWith returns the default", async () => {
-    await withClient({}, (client) => {
-      expect(client.getString("qf1.legacy.decrypt.with", undefined, "DEFAULT")).toBe("DEFAULT");
-    });
-  });
-
-  it("a value that still carries decryptWith with no default returns nil", async () => {
-    await withClient({ onNoDefault: "warn" }, (client) => {
-      expect(client.getString("qf1.legacy.decrypt.with")).toBe(undefined);
-    });
   });
 
   it("duration 200 ms", async () => {

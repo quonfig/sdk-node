@@ -1,5 +1,51 @@
 # Changelog
 
+## Unreleased
+
+The next release is 3.0.0, a major: the old `decryptWith` secrets format is removed, and getters no
+longer throw while `init()` is still running.
+
+### BREAKING
+
+- Removed the old secrets format, `decryptWith` (qfg-8seuf.29.8). Secrets are `qf1` values in
+  `secrets/` only. Removed: the `Value.decryptWith` field; the `"decryptWith"` member of
+  `RawDependencyType` (now just `"providedBy"`) and the decryptWith dependency `getRawMatch`
+  reported; the `encrypt`, `decrypt` and `generateNewHexKey` exports and the `encryption` namespace;
+  the `decryptWith` field of the CLI-compat `ConfigValue`; and the `"decrypt_with_not_supported"`
+  error code. A stored value that still carries a `decryptWith` field is no longer an error: it is
+  read like any other value with an unknown field.
+- Getters called while `init()` is in flight, including all of `onInitFailure: "wait"`, return the
+  default you pass instead of throwing `[quonfig] Not initialized. Call init() first.`
+  (qfg-8seuf.29.18). With no default, `onNoDefault` applies exactly as for a missing key. Each key
+  logs one warning, "serving default: client not ready". `keys()` returns `[]`, and `rawConfig` and
+  `getRawMatch` return `undefined`. A getter called before `init()` was ever called still throws.
+  `isEnabled` (false) and the `*Details` getters (`PROVIDER_NOT_READY`) are unchanged.
+
+### Added
+
+- A keyset environment variable may hold private keys of a newer secret format (`qf2-priv-...`, any
+  `qfN-priv-` with N above 1). They are skipped with one warning that names the keyset, the entry's
+  position and its version, never the key; the `qf1-priv-` keys beside them keep working. A variable
+  that holds only newer keys fails a `qf1` read with `key_not_held`. Any other entry that is not a
+  `qf1` private key is still `keyset_invalid`. This is the first release that is safe to hold a qf2
+  key (qfg-0wbpl.3, qf1 spec 6.2).
+- `Resolver` takes an optional third constructor argument, a `warn` callback for warnings raised
+  while resolving.
+
+### Upgrading from 2.x
+
+- If you import `encrypt`, `decrypt`, `generateNewHexKey` or `encryption`, remove them: they handled
+  only the old format. Create secrets with the `qfg` CLI.
+- If you branch on `err.code === "decrypt_with_not_supported"` or on a `"decryptWith"` raw-match
+  dependency, remove that branch; neither occurs any more.
+- If you relied on a getter throwing while `init()` was pending, check `quonfig.isReady()` instead,
+  or `await quonfig.init()` / `waitForReady()` before reading.
+
+### Tests and tooling
+
+- integration-test-data pin bumped to `v2026.12.10` in every workflow, and the generated integration
+  tests regenerated from it (decryptWith cases dropped; pre-ready getter cases added).
+
 ## 2.3.1 - 2026-12-10
 
 Faster flag and config reads. No behaviour or API change: every getter returns the same values and

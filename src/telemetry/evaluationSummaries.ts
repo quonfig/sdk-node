@@ -107,7 +107,7 @@ export class EvaluationSummaryCollector {
   private newSlot(evaluation: Evaluation): CounterSlot {
     const key = JSON.stringify([evaluation.configKey, evaluation.configType]);
 
-    // For redacted (confidential / decryptWith) values, the wire shape is
+    // For redacted (confidential / secret) values, the wire shape is
     // always `{string: "*****<md5>"}` regardless of the underlying type —
     // the redaction itself is a string and must not masquerade as the
     // original wrapper. For plain evaluations, derive the wrapper from

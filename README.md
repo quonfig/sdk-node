@@ -134,6 +134,12 @@ QUONFIG_KEYSET_PROD="qf1-priv-...,qf1-priv-..." # during a rotation: old and new
 - Entries are separated by commas. Spaces, tabs, CR and LF around an entry are ignored; any other
   character makes the whole keyset invalid. Order does not matter: the SDK finds the key by its
   fingerprint and never tries keys one by one.
+- A private key of a newer secret format (`qf2-priv-...`, `qf3-priv-...`, any `qfN-priv-` with N
+  above 1) is skipped, with one warning that names the keyset, the entry's position and its version,
+  never the key. The `qf1-priv-` keys beside it keep working, so you can add a newer key to the
+  variable before you upgrade. A variable that holds only newer keys has no `qf1` key: a `qf1` value
+  on it fails with `key_not_held`. Any other entry that is not a `qf1` private key still makes the
+  whole keyset invalid. This needs `@quonfig/node` 3.0.0 or newer.
 - The SDK reads the keyset variable on every secret read. It parses a value once and re-parses it
   only when the variable's value changes; a decrypted value is reused until its stored ciphertext or
   the variable's value changes.
@@ -151,18 +157,14 @@ never contains a key, the encrypted payload or the plaintext.
 **Telemetry** reports a secret evaluation with type `secret` and a redacted value (`*****` plus a
 short hash of the stored encrypted string), never the plaintext.
 
-**The old format is no longer read.** A value that carries `decryptWith` (the earlier secrets
-format, a `configs/` value decrypted with a key held in another config) now fails to resolve with an
-error that mentions `decryptWith`. Move such values to `secrets/` with the CLI. In datadir mode a
-document in `secrets/` replaces a document with the same key in `configs/`, so a workspace can carry
-both copies while it migrates. A `*.json` entry in `secrets/` that this SDK cannot load as a secret
-(invalid JSON, not an object, no string `key`, `environments` that is not a list of objects, a
-`default` that is not an object, or a directory named `*.json`) is skipped with one warning that
-names its path, never its content, and startup goes on; other files and subdirectories are ignored.
+**Datadir mode.** A document in `secrets/` replaces a document with the same key in `configs/`. A
+`*.json` entry in `secrets/` that this SDK cannot load as a secret (invalid JSON, not an object, no
+string `key`, `environments` that is not a list of objects, a `default` that is not an object, or a
+directory named `*.json`) is skipped with one warning that names its path, never its content, and
+startup goes on; other files and subdirectories are ignored.
 
 **Detecting the error.** Every secret read failure has `err.name === "QuonfigDecryptionError"` and
-an `err.code`: the qf1 class (`keyset_missing`, `key_not_held`, ...) or
-`"decrypt_with_not_supported"` for a `decryptWith` value. A qf1 failure also carries `keyset`,
+an `err.code`: the qf1 class (`keyset_missing`, `key_not_held`, ...). It also carries `keyset`,
 `fingerprint`, `held` (fingerprints) or `entry` (a 1-based position) when they apply. Compare `name`
 and `code`, not the message text.
 
@@ -171,9 +173,6 @@ secrets. Over the wire (`sdkKey`) they return the encrypted string as the value,
 datadir mode they never open `secrets/`: a secret-only key is missing, and a key that still has an
 old copy in `configs/` is served from that copy. Upgrade every backend that reads a secret before
 you create it.
-
-The old-format helpers `encrypt`, `decrypt`, `generateNewHexKey` and the `encryption` namespace are
-still exported and still work, but they are deprecated: they handle only the old format.
 
 ## Options
 
@@ -243,6 +242,14 @@ The client object always keeps retrying in the background, including after you c
 `QuonfigInitError`, and heals on the first successful fetch. Until then getters return the default
 you pass (or follow `onNoDefault`), and `get*Details` return `reason: "ERROR"` with
 `errorCode: "PROVIDER_NOT_READY"`.
+
+**Reads while `init()` is still running.** A getter called after `init()` has started but before
+config has loaded (a lazy singleton, a warm-up request, or any time under `onInitFailure: "wait"`)
+never throws because of readiness. It returns the default you pass, or, with no default, applies
+`onNoDefault` exactly as for a missing key, and logs one warning per key ("serving default: client
+not ready"). `isEnabled` returns false, `keys()` returns `[]`, and `rawConfig` and `getRawMatch`
+return `undefined`. A getter called before `init()` was ever called still throws
+`[quonfig] Not initialized. Call init() first.`: that is a missing `await quonfig.init()`.
 
 ```typescript
 import { Quonfig, QuonfigInitError } from "@quonfig/node";

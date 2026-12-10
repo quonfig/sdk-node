@@ -263,112 +263,68 @@ describe("failure scope", () => {
   });
 });
 
-// ---- decryptWith (spec 13.3 R1) --------------------------------------------
+// ---- future-version keyset entries (spec 6.2 step 4, qfg-0wbpl.3) ---------
 
-describe("decryptWith values are no longer read (R1)", () => {
-  // A hex key config that WOULD decrypt the old-format value below.
-  const oldKey = sdk.generateNewHexKey();
-  const oldCiphertext = sdk.encrypt("legacy-plaintext-zq7", oldKey);
-  const keyConfig = doc("old.key", "config", { type: "string", value: oldKey });
+describe("a keyset env var with future-version private entries", () => {
+  const AFTER = V.decryptOnly.find((d: any) => d.name === "env-future-entry-after-qf1-key");
+  const ONLY = V.negative.find((n: any) => n.name === "keyset-only-future-entries");
 
-  for (const [label, confidential] of [
-    ["confidential", true],
-    ["non-confidential", false],
-  ] as const) {
-    it(`a ${label} value carrying decryptWith fails with an error naming decryptWith`, async () => {
-      const client = await wireClient([
-        keyConfig,
-        doc("old.secret", "config", {
-          type: "string",
-          value: oldCiphertext,
-          confidential,
-          decryptWith: "old.key",
-        }),
-      ]);
-      const err = errorOf(() => client.getString("old.secret"));
-      expect(err.message).toMatch(/\bdecryptWith\b/);
-      expect(err.message).not.toContain("legacy-plaintext-zq7");
-      expect(client.getString("old.secret", undefined, "D")).toBe("D");
-      await client.close();
-    });
-  }
+  it("decrypts with the qf1 entry and warns once, naming position and version only", async () => {
+    // A trailing qf3 entry makes this env value unique in the process-wide
+    // keyset cache, so this test sees the parse (and its warning) itself.
+    const raw = `${AFTER.env.QUONFIG_KEYSET_TEST},qf3-priv-${"A".repeat(43)}`;
+    setEnv({ ...AFTER.env, QUONFIG_KEYSET_TEST: raw });
+    const logger = makeLogger();
+    const client = await wireClient([secret("s", AFTER.ciphertext)], { logger });
+    expect(client.getString("s")).toBe(AFTER.plaintext);
+    expect(client.getString("s")).toBe(AFTER.plaintext);
 
-  const NON_STRING_SHAPES: Array<[string, unknown]> = [
-    ["a number", 7],
-    ["an array", ["old.key"]],
-    ["an object", { k: 1 }],
-    ["true", true],
-    ["a non-empty string", "old.key"],
-  ];
-
-  for (const [label, shape] of NON_STRING_SHAPES) {
-    it(`decryptWith as ${label} fails over the wire without reading the key config`, async () => {
-      const value = { type: "string", value: "stored", decryptWith: shape } as unknown as Value;
-      const client = await wireClient([keyConfig, doc("dw", "config", value)]);
-      const get = vi.spyOn((client as any).store, "get");
-      const err = errorOf(() => client.getString("dw"));
-      expect(err.message).toMatch(/\bdecryptWith\b/);
-      expect(get.mock.calls.map((c) => c[0])).not.toContain("old.key");
-      expect(client.getString("dw", undefined, "D")).toBe("D");
-      await client.close();
-    });
-  }
-
-  for (const [label, shape] of [
-    ["undefined", undefined],
-    ["null", null],
-    ["the empty string", ""],
-  ] as Array<[string, unknown]>) {
-    it(`decryptWith as ${label} is no decryptWith at all`, async () => {
-      const value = { type: "string", value: "plain", decryptWith: shape } as unknown as Value;
-      const client = await wireClient([doc("dw", "config", value)]);
-      expect(client.getString("dw")).toBe("plain");
-      await client.close();
-    });
-  }
-
-  it("the refusal has name QuonfigDecryptionError and code decrypt_with_not_supported", async () => {
-    const client = await wireClient([
-      doc("dw", "config", { type: "string", value: "x", decryptWith: "old.key" }),
-    ]);
-    const err = errorOf(() => client.getString("dw")) as Error & { code?: string };
-    expect(err.name).toBe("QuonfigDecryptionError");
-    expect(err.code).toBe("decrypt_with_not_supported");
-    expect(Object.keys(err)).toEqual(["code"]);
+    const warnings = logger.warn.mock.calls
+      .map((c) => c.map(String).join(" "))
+      .filter((line) => line.includes("newer secret format"));
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("QUONFIG_KEYSET_TEST");
+    expect(warnings[0]).toContain("entry 2 (qf2)");
+    expect(warnings[0]).toContain("entry 3 (qf3)");
+    for (const piece of raw.split(",")) {
+      const body = piece.trim().replace(/^qf\d+-priv-/, "");
+      expect(warnings[0]).not.toContain(body.slice(0, 16));
+    }
     await client.close();
   });
 
-  it("never looks up the decryptWith key config", async () => {
-    const store = new ConfigStore();
-    const value: Value = {
-      type: "string",
-      value: oldCiphertext,
-      confidential: true,
-      decryptWith: "old.key",
-    };
-    store.update({
-      meta: { version: "t", environment: "" },
-      configs: [keyConfig, doc("old.secret", "config", value)],
-    });
-    const get = vi.spyOn(store, "get");
-    const resolver = new Resolver(store, new Evaluator(store));
-    expect(() => resolver.resolveValue(value, "old.secret", "string", "", {})).toThrow(
-      /decryptWith/
-    );
-    expect(get).not.toHaveBeenCalled();
+  it("only future-version entries: a qf1 value fails key_not_held, not keyset_invalid", async () => {
+    setEnv(ONLY.env);
+    const client = await wireClient([secret("s", ONLY.ciphertext)]);
+    expect(errorOf(() => client.getString("s")).message).toMatch(/^qf1 key_not_held: /);
+    expect(client.getString("s", undefined, "D")).toBe("D");
+    await client.close();
+  });
+});
+
+// ---- A leftover decryptWith field (3.0.0) ---------------------------------
+
+// The old secrets format is gone (qfg-8seuf.29.8): nothing reads `decryptWith`,
+// so a value that still carries it has an unknown field like any other, and
+// there is no named error for it.
+describe("a leftover decryptWith field is an unknown field", () => {
+  it("a config value is returned as stored", async () => {
+    const value = { type: "string", value: "stored", decryptWith: "old.key" } as unknown as Value;
+    const client = await wireClient([doc("dw", "config", value)]);
+    expect(client.getString("dw")).toBe("stored");
+    await client.close();
   });
 
-  it("a secret value carrying decryptWith also fails", async () => {
-    const client = await wireClient([
-      doc("s", "secret", {
-        type: "string",
-        value: SHORT.ciphertext,
-        confidential: true,
-        decryptWith: "old.key",
-      }),
-    ]);
+  it("a secret value still decrypts as qf1", async () => {
     setEnv(V.positiveEnv);
-    expect(() => client.getString("s")).toThrow(/decryptWith/);
+    const value = {
+      type: "string",
+      value: SHORT.ciphertext,
+      confidential: true,
+      decryptWith: "old.key",
+    } as unknown as Value;
+    const client = await wireClient([doc("s", "secret", value)]);
+    expect(client.getString("s")).toBe("hello");
     await client.close();
   });
 });
@@ -416,7 +372,6 @@ describe("datadir: secrets/ is loaded last", () => {
         type: "string",
         value: "AA--00--BB",
         confidential: true,
-        decryptWith: "k",
       })
     );
     write("secrets", secret("dup", SHORT.ciphertext));
@@ -437,43 +392,6 @@ describe("datadir: secrets/ is loaded last", () => {
     const client = await datadirClient();
     expect(client.getString("claims.config")).toBe("hello");
     expect(client.getString("plain.qf1")).toBe(SHORT.ciphertext);
-    await client.close();
-  });
-
-  for (const shape of [7, ["k"], { k: 1 }, true, "k"] as unknown[]) {
-    it(`a configs/ value with decryptWith ${JSON.stringify(shape)} fails`, async () => {
-      write("configs", doc("k", "config", { type: "string", value: "the-key" }));
-      write(
-        "configs",
-        doc("dw", "config", {
-          type: "string",
-          value: "stored",
-          decryptWith: shape,
-        } as unknown as Value)
-      );
-      const client = await datadirClient();
-      expect(() => client.getString("dw")).toThrow(/\bdecryptWith\b/);
-      expect(client.getString("dw", undefined, "D")).toBe("D");
-      await client.close();
-    });
-  }
-
-  it("R1 beats the secret path: a secrets/ value carrying decryptWith fails, not decrypts", async () => {
-    setEnv(V.positiveEnv);
-    write(
-      "secrets",
-      doc("both", "secret", {
-        type: "string",
-        value: SHORT.ciphertext,
-        confidential: true,
-        decryptWith: "old.key",
-      })
-    );
-    const client = await datadirClient();
-    const err = errorOf(() => client.getString("both"));
-    expect(err.message).toMatch(/\bdecryptWith\b/);
-    expect((err as any).code).toBe("decrypt_with_not_supported");
-    expect(client.getString("both", undefined, "D")).toBe("D");
     await client.close();
   });
 
@@ -763,18 +681,13 @@ describe("an authentication failure leaks no derived secret", () => {
   });
 });
 
-// ---- deprecated old-format exports ------------------------------------------
+// ---- removed old-format exports (3.0.0) ------------------------------------
 
-describe("deprecated old-format exports still work", () => {
-  it("encrypt / decrypt / generateNewHexKey round-trip", () => {
-    const key = sdk.generateNewHexKey();
-    expect(key).toMatch(/^[0-9a-f]{64}$/);
-    expect(sdk.decrypt(sdk.encrypt("old format", key), key)).toBe("old format");
-  });
-
-  it("the encryption namespace still encrypts", () => {
-    const key = sdk.encryption.generateNewHexKey();
-    expect(sdk.decrypt(sdk.encryption.encrypt("ns", key), key)).toBe("ns");
+describe("the old-format helpers are gone", () => {
+  it("exports no encrypt / decrypt / generateNewHexKey / encryption", () => {
+    for (const name of ["encrypt", "decrypt", "generateNewHexKey", "encryption"]) {
+      expect(sdk, name).not.toHaveProperty(name);
+    }
   });
 });
 

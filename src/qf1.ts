@@ -61,14 +61,13 @@ export interface Qf1ErrorFields {
   entry?: number;
 }
 
-/** The `name` of every secret read failure (qf1 and the refused old format). */
+/** The `name` of every secret read failure. */
 export const DECRYPTION_ERROR_NAME = "QuonfigDecryptionError";
 
 /**
  * sdk-node's unable-to-decrypt error. Detect it with
- * `err.name === "QuonfigDecryptionError"` and branch on `err.code`: a qf1
- * class (spec 9.1) or `"decrypt_with_not_supported"` for a value in the old
- * format. Own enumerable fields are `code` plus whichever of `keyset`,
+ * `err.name === "QuonfigDecryptionError"` and branch on `err.code`, a qf1
+ * class (spec 9.1). Own enumerable fields are `code` plus whichever of `keyset`,
  * `fingerprint`, `held`, `entry` apply; none is ever `undefined`.
  */
 export class QuonfigDecryptionError extends Error {
@@ -338,11 +337,48 @@ export interface HeldKey {
 const ENV_STRIP_RE = /^[ \t\r\n]+|[ \t\r\n]+$/g;
 
 /**
+ * Spec 6.2 step 4 (revised by qfg-0wbpl.1): a private entry of a FUTURE qf
+ * version (qf2, qf3, ..., qf10, ...). Such an entry is skipped, not parsed and
+ * not counted, so a keyset can hold a qf2 key next to its qf1 keys before this
+ * SDK reads qf2. Anything else that is not a qf1 private key (qf0, qf01, upper
+ * case, a public entry, a bad character, whitespace inside) is still
+ * keyset_invalid. Mirrors cli src/secrets/qf1-internal.ts.
+ */
+const FUTURE_PRIVATE_ENTRY_RE = /^(qf(?:[2-9]|[1-9][0-9]+))-priv-[A-Za-z0-9_-]+$/;
+
+/** A skipped future-version entry: its 1-based position and version prefix (`qf2`). Never its body. */
+export interface SkippedKeyEntry {
+  entry: number;
+  version: string;
+}
+
+export interface ParsedKeysetEnv {
+  held: Map<string, HeldKey>;
+  skipped: SkippedKeyEntry[];
+}
+
+/** The one warning for a parse that skipped entries. Names the keyset, positions and versions only. */
+export function skippedEntriesWarning(keyset: string, skipped: readonly SkippedKeyEntry[]): string {
+  const where = skipped.map((s) => `entry ${s.entry} (${s.version})`).join(", ");
+  const one = skipped.length === 1;
+  return (
+    `[quonfig] ${shown(keyset)} ${where} ${one ? "is a private key" : "are private keys"} of a newer ` +
+    `secret format than this SDK reads; ${one ? "it is" : "they are"} ignored`
+  );
+}
+
+/**
  * Parse a keyset env var value (`undefined` = unset) into fingerprint -> key.
  * Entries with the same public key collapse; two different public keys with
- * one fingerprint make the whole keyset invalid.
+ * one fingerprint make the whole keyset invalid. A future-version entry is
+ * skipped (see parseKeysetEnvDetailed); this function does not warn about it.
  */
 export function parseKeysetEnv(keyset: string, raw: string | undefined): Map<string, HeldKey> {
+  return parseKeysetEnvDetailed(keyset, raw).held;
+}
+
+/** parseKeysetEnv plus the skipped future-version entries (position and version only). */
+export function parseKeysetEnvDetailed(keyset: string, raw: string | undefined): ParsedKeysetEnv {
   const ks = shown(keyset);
   if (raw === undefined) {
     return fail("keyset_missing", `this runtime has no ${ks}`, { keyset });
@@ -356,7 +392,13 @@ export function parseKeysetEnv(keyset: string, raw: string | undefined): Map<str
   }
 
   const held = new Map<string, HeldKey>();
+  const skipped: SkippedKeyEntry[] = [];
   entries.forEach((entry, index) => {
+    const future = FUTURE_PRIVATE_ENTRY_RE.exec(entry);
+    if (future !== null) {
+      skipped.push({ entry: index + 1, version: future[1] });
+      return;
+    }
     let privateKey: Buffer;
     try {
       privateKey = parsePrivateKeyEntry(entry);
@@ -379,7 +421,7 @@ export function parseKeysetEnv(keyset: string, raw: string | undefined): Map<str
     }
     held.set(fp, { privateKey, publicKey });
   });
-  return held;
+  return { held, skipped };
 }
 
 /** At most this many keysets are kept; the oldest goes first. */
@@ -392,6 +434,9 @@ const KEYSET_CACHE_LIMIT = 64;
  * cached the same way and rethrown fresh. A name whose env var is unset is
  * never cached, and at most KEYSET_CACHE_LIMIT names are kept (keyset names
  * are writer-controlled, so the cache must not grow with them).
+ *
+ * A parse that skipped future-version entries calls `warn` once with
+ * skippedEntriesWarning: once per distinct env value, not once per read.
  */
 export class KeysetCache {
   private entries = new Map<
@@ -407,7 +452,11 @@ export class KeysetCache {
     return this.entries.has(keyset);
   }
 
-  get(keyset: string, raw: string | undefined): Map<string, HeldKey> {
+  get(
+    keyset: string,
+    raw: string | undefined,
+    warn?: (message: string) => void
+  ): Map<string, HeldKey> {
     if (raw === undefined) {
       this.entries.delete(keyset);
       return parseKeysetEnv(keyset, raw); // throws keyset_missing
@@ -415,7 +464,11 @@ export class KeysetCache {
     let entry = this.entries.get(keyset);
     if (entry === undefined || entry.raw !== raw) {
       try {
-        entry = { raw, held: parseKeysetEnv(keyset, raw) };
+        const parsed = parseKeysetEnvDetailed(keyset, raw);
+        entry = { raw, held: parsed.held };
+        if (parsed.skipped.length > 0 && warn !== undefined) {
+          warn(skippedEntriesWarning(keyset, parsed.skipped));
+        }
       } catch (err) {
         // Cache only what the env value itself decides; a runtime refusal
         // (decrypt_failed) is retried on the next read.
@@ -527,6 +580,8 @@ export interface DecryptOptions {
   configKey?: string;
   /** Reuse parsed keysets; without one each call parses its keyset afresh. */
   cache?: KeysetCache;
+  /** Receives the one warning about skipped future-version keyset entries. */
+  warn?: (message: string) => void;
 }
 
 /**
@@ -539,7 +594,7 @@ export function decryptQf1(
   options: DecryptOptions = {}
 ): string {
   try {
-    return decryptInner(value, lookupEnv, options.cache);
+    return decryptInner(value, lookupEnv, options.cache, options.warn);
   } catch (caught) {
     // Anything that is not one of our classified failures still fails the
     // read as a qf1 error, named by its code or class only (never its text).
@@ -551,7 +606,8 @@ export function decryptQf1(
 function decryptInner(
   value: unknown,
   lookupEnv: (name: string) => string | undefined,
-  cache: KeysetCache | undefined
+  cache: KeysetCache | undefined,
+  warn: ((message: string) => void) | undefined
 ): string {
   const parsed = parseQf1(value);
   const { keyset, fingerprint: fp } = parsed;
@@ -560,7 +616,15 @@ function decryptInner(
   const raw = lookupEnv(keyset);
   let held: Map<string, HeldKey>;
   try {
-    held = cache !== undefined ? cache.get(keyset, raw) : parseKeysetEnv(keyset, raw);
+    if (cache !== undefined) {
+      held = cache.get(keyset, raw, warn);
+    } else {
+      const parsed = parseKeysetEnvDetailed(keyset, raw);
+      held = parsed.held;
+      if (parsed.skipped.length > 0 && warn !== undefined) {
+        warn(skippedEntriesWarning(keyset, parsed.skipped));
+      }
+    }
   } catch (err) {
     if (err instanceof Qf1Error && err.code === "keyset_missing") {
       throw new Qf1Error(

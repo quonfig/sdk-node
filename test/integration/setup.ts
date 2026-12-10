@@ -142,7 +142,7 @@ export async function collectTelemetry(
  * Project the reporter's POSTed payloads onto the YAML `expected_data` shape
  * for one aggregator. Pure renaming (camelCase wire -> snake_case YAML); the
  * values all come from the payload, except that a redacted `selectedValue`
- * (confidential / decryptWith) carries no plaintext, so the YAML's runtime
+ * (confidential / secret) carries no plaintext, so the YAML's runtime
  * `value` for it is what the public getter returned (`observed`).
  */
 export function telemetryPost(

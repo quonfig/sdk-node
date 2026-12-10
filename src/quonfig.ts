@@ -447,6 +447,8 @@ export class Quonfig {
   // Separate from warnedReadFailure so an isEnabled call before init() never
   // hides a later real read failure for the same key.
   private readonly warnedNotInitialized = new Set<string>();
+  /** Keys a getter already warned about serving a default while init() is pending. */
+  private readonly warnedNotReady = new Set<string>();
   private resolver: Resolver;
   private dependencyResolver: ConfigDependencyResolver;
   private transport: Transport;
@@ -474,6 +476,12 @@ export class Quonfig {
   private closed: boolean = false;
   /** The in-flight or successful init(); cleared if it rejects. */
   private initPromise?: Promise<void>;
+  /**
+   * True once init() has been called. Separates a getter during a pending
+   * init() (serves the default) from one before init() was ever called
+   * (throws "Not initialized": the forgot-`await init()` programmer error).
+   */
+  private initCalled: boolean = false;
   private telemetryReporter?: TelemetryReporter;
   private testTelemetryClock?: TelemetryClock;
   private telemetryTransportOptions: {
@@ -636,7 +644,9 @@ export class Quonfig {
     // Initialize core components
     this.store = new ConfigStore((message, ...args) => this.logger.warn(message, ...args));
     this.evaluator = new Evaluator(this.store);
-    this.resolver = new Resolver(this.store, this.evaluator);
+    this.resolver = new Resolver(this.store, this.evaluator, (message) =>
+      this.logger.warn(message)
+    );
     this.dependencyResolver = new ConfigDependencyResolver(this.store, this.evaluator);
     this.transport = new Transport(
       this.apiUrls,
@@ -749,6 +759,7 @@ export class Quonfig {
    * heals or applying `onInitFailure` again at `initTimeout`.
    */
   init(): Promise<void> {
+    this.initCalled = true;
     if (!this.initPromise) {
       const attempt = this.runInit();
       this.initPromise = attempt;
@@ -1577,7 +1588,10 @@ export class Quonfig {
     defaultValue: unknown,
     want: ReadType | undefined
   ): any {
-    this.requireInitialized();
+    if (this.notReady()) {
+      this.warnNotReadyOnce(key);
+      return this.handleNoDefault(key, defaultValue);
+    }
     const result = this.resolveForRead(key, contexts);
     if (result.kind === "absent") return this.handleNoDefault(key, defaultValue);
     if (result.kind === "ok") {
@@ -1777,18 +1791,18 @@ export class Quonfig {
    * Get all config keys currently in the store.
    */
   keys(): string[] {
-    this.requireInitialized();
+    if (this.notReady()) return [];
     return this.store.keys();
   }
 
   /**
    * Server-safe raw match: returns the matched Value + a dependency tree
-   * (decryptWith / providedBy) WITHOUT reading process.env and WITHOUT
-   * calling decrypt(). For use on servers that ship config to customer SDKs;
+   * (providedBy) WITHOUT reading process.env and WITHOUT decrypting
+   * secrets. For use on servers that ship config to customer SDKs;
    * customer SDKs resolve the dependencies in their own runtime.
    */
   getRawMatch(key: string, contexts?: Contexts): RawMatch | undefined {
-    this.requireInitialized();
+    if (this.notReady()) return undefined;
     const mergedContexts = mergeContexts(this.globalContext, contexts);
     return this.dependencyResolver.resolveWithDependencies(key, this.environmentId, mergedContexts);
   }
@@ -1797,7 +1811,7 @@ export class Quonfig {
    * Get the raw ConfigResponse for a key (for advanced usage / CLI tooling).
    */
   rawConfig(key: string): import("./types").ConfigResponse | undefined {
-    this.requireInitialized();
+    if (this.notReady()) return undefined;
     return this.store.get(key);
   }
 
@@ -1991,13 +2005,24 @@ export class Quonfig {
 
   // ---- Private methods ----
 
-  private requireInitialized(): void {
-    // After a caught init() rejection the client is kept alive (qfg-9p4i.2):
-    // getters evaluate against the (empty) store, so they return the caller
-    // default or apply `onNoDefault`, while the background retry heals it.
-    if (!this.initialized && !this.initFailed) {
+  /**
+   * Whether a read must be served without config because init() is still in
+   * flight (including all of onInitFailure "wait"): the caller then returns
+   * the default / applies `onNoDefault` (getters), `[]` (keys) or undefined
+   * (rawConfig, getRawMatch). Throws when init() was never called: that is
+   * the forgot-`await init()` programmer error and stays loud.
+   *
+   * After a caught init() rejection the client is kept alive (qfg-9p4i.2):
+   * this returns false, and getters evaluate against the (empty) store, so
+   * they return the caller default or apply `onNoDefault` while the
+   * background retry heals it.
+   */
+  private notReady(): boolean {
+    if (this.initialized || this.initFailed) return false;
+    if (!this.initCalled) {
       throw new Error("[quonfig] Not initialized. Call init() first.");
     }
+    return true;
   }
 
   /**
@@ -2251,6 +2276,15 @@ export class Quonfig {
     if (this.warnedReadFailure.has(key)) return;
     this.warnedReadFailure.add(key);
     this.logger.warn(`[quonfig] read of "${key}" failed (${reason}); ${outcome}`);
+  }
+
+  /** Warn once per key that a getter served its default because init() is still pending. */
+  private warnNotReadyOnce(key: string): void {
+    if (this.warnedNotReady.has(key)) return;
+    this.warnedNotReady.add(key);
+    this.logger.warn(
+      `[quonfig] read of "${key}" before init() completed; serving default: client not ready`
+    );
   }
 
   /** Warn once per key that isEnabled was called before init() and returned false. */

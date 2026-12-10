@@ -23,6 +23,7 @@ import {
   hkdfExpand,
   hkdfExtract,
   parseKeysetEnv,
+  parseKeysetEnvDetailed,
   parsePrivateKeyEntry,
   parseQf1,
   publicKeyFromPrivate,
@@ -79,9 +80,9 @@ describe("qf1 vectors file", () => {
   it("has the case counts this suite was written against", () => {
     // A new vector category or case lands here first, so nothing is skipped silently.
     expect(V.positive).toHaveLength(9);
-    expect(V.decryptOnly).toHaveLength(1);
-    expect(V.negative).toHaveLength(58);
-    expect(V.keyEntryCases).toHaveLength(30);
+    expect(V.decryptOnly).toHaveLength(4);
+    expect(V.negative).toHaveLength(66);
+    expect(V.keyEntryCases).toHaveLength(39);
   });
 });
 
@@ -212,7 +213,7 @@ describe("keyEntryCases[] (reader kinds)", () => {
 
   it("has the reader cases this suite was written against", () => {
     expect(readerCases.filter((c: any) => c.kind === "privateKeyEntry")).toHaveLength(7);
-    expect(readerCases.filter((c: any) => c.kind === "envValue")).toHaveLength(11);
+    expect(readerCases.filter((c: any) => c.kind === "envValue")).toHaveLength(20);
   });
 
   for (const c of readerCases) {
@@ -230,8 +231,12 @@ describe("keyEntryCases[] (reader kinds)", () => {
       if (c.expectedError) {
         expect(classOf(() => parseKeysetEnv(c.keyset, raw))).toBe(c.expectedError);
       } else {
-        const held = parseKeysetEnv(c.keyset, raw);
+        const { held, skipped } = parseKeysetEnvDetailed(c.keyset, raw);
         expect([...held.keys()].sort()).toEqual([...c.expectedFingerprints].sort());
+        // Skipped future-version entries: position and version prefix only.
+        expect(skipped.map((s) => ({ position: s.entry, version: s.version }))).toEqual(
+          c.expectedSkipped ?? []
+        );
       }
     });
   }

@@ -74,12 +74,6 @@ export interface Value {
   type: ValueType;
   value: any;
   confidential?: boolean;
-  /**
-   * @deprecated The old secrets format. This SDK no longer reads it: a value
-   * that carries `decryptWith` fails to resolve. Secrets are qf1 values in
-   * `secrets/` (type `"secret"`).
-   */
-  decryptWith?: string;
 }
 
 // ---- Criterion ----
@@ -619,13 +613,7 @@ export interface RawEvaluationMetadata {
   valueType: ValueType;
 }
 
-/**
- * `"decryptWith"` is deprecated: it names the old secrets format, which the SDK
- * no longer reads. `getRawMatch` still reports it for values not yet migrated.
- */
-export type RawDependencyType =
-  /** @deprecated The old secrets format. */
-  "decryptWith" | "providedBy";
+export type RawDependencyType = "providedBy";
 
 export interface RawDependency {
   dependencyType: RawDependencyType;

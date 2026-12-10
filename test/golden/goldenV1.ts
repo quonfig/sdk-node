@@ -185,7 +185,7 @@ const ERROR_CLASSES: Array<[string, RegExp]> = [
   ],
   [
     "unable_to_decrypt",
-    /\bqf1 (malformed|unsupported_version|invalid_keyset_name|keyset_missing|keyset_invalid|key_not_held|invalid_ephemeral_key|decrypt_failed)\b|\bdecryptWith\b/,
+    /\bqf1 (malformed|unsupported_version|invalid_keyset_name|keyset_missing|keyset_invalid|key_not_held|invalid_ephemeral_key|decrypt_failed)\b/,
   ],
   ["type_mismatch", /^Config ".*" has type .*, expected .*$/],
 ];
