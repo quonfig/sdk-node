@@ -28,6 +28,9 @@ No change to the library from these: tests, a benchmark runner and CI only (qfg-
   typed getters and prints one JSON line per scenario, case, telemetry setting and context mode. Run
   by hand; not a CI gate.
 - CI: integration-test-data pin bumped to `v2026.12.09` in every workflow.
+- CI: a weekly `Bench` workflow (Monday 10:30 UTC, and on demand) runs `npm run bench`, keeps the
+  JSON lines as a 90-day artifact, writes a table to the run summary and posts the headline numbers
+  to Slack. It never gates a PR (qfg-hcu43.8).
 
 ## 2.3.0 - 2026-11-30
 
