@@ -205,6 +205,239 @@ describe("get_or_raise", () => {
     }
   }, 20000);
 
+  it("pre-ready STRING details report PROVIDER_NOT_READY", async () => {
+    const init = await initFailureClient(
+      "continue",
+      ["http://127.0.0.1:1", "http://127.0.0.1:2"],
+      [],
+      undefined,
+      500
+    );
+    try {
+      expect(init.error, "on_init_failure continue: init() must resolve").toBeUndefined();
+      const details = init.client.getStringDetails("any-key");
+      expect(details.reason).toBe("ERROR");
+      expect(details.errorCode).toBe("PROVIDER_NOT_READY");
+      expect(details.value ?? null).toBeNull();
+    } finally {
+      await init.close();
+    }
+  }, 20000);
+
+  it("pre-ready INT details report PROVIDER_NOT_READY", async () => {
+    const init = await initFailureClient(
+      "continue",
+      ["http://127.0.0.1:1", "http://127.0.0.1:2"],
+      [],
+      undefined,
+      500
+    );
+    try {
+      expect(init.error, "on_init_failure continue: init() must resolve").toBeUndefined();
+      const details = init.client.getNumberDetails("any-key");
+      expect(details.reason).toBe("ERROR");
+      expect(details.errorCode).toBe("PROVIDER_NOT_READY");
+      expect(details.value ?? null).toBeNull();
+    } finally {
+      await init.close();
+    }
+  }, 20000);
+
+  it("pre-ready DOUBLE details report PROVIDER_NOT_READY", async () => {
+    const init = await initFailureClient(
+      "continue",
+      ["http://127.0.0.1:1", "http://127.0.0.1:2"],
+      [],
+      undefined,
+      500
+    );
+    try {
+      expect(init.error, "on_init_failure continue: init() must resolve").toBeUndefined();
+      const details = init.client.getNumberDetails("any-key");
+      expect(details.reason).toBe("ERROR");
+      expect(details.errorCode).toBe("PROVIDER_NOT_READY");
+      expect(details.value ?? null).toBeNull();
+    } finally {
+      await init.close();
+    }
+  }, 20000);
+
+  it("pre-ready BOOLEAN details report PROVIDER_NOT_READY", async () => {
+    const init = await initFailureClient(
+      "continue",
+      ["http://127.0.0.1:1", "http://127.0.0.1:2"],
+      [],
+      undefined,
+      500
+    );
+    try {
+      expect(init.error, "on_init_failure continue: init() must resolve").toBeUndefined();
+      const details = init.client.getBoolDetails("any-key");
+      expect(details.reason).toBe("ERROR");
+      expect(details.errorCode).toBe("PROVIDER_NOT_READY");
+      expect(details.value ?? null).toBeNull();
+    } finally {
+      await init.close();
+    }
+  }, 20000);
+
+  it("pre-ready STRING_LIST details report PROVIDER_NOT_READY", async () => {
+    const init = await initFailureClient(
+      "continue",
+      ["http://127.0.0.1:1", "http://127.0.0.1:2"],
+      [],
+      undefined,
+      500
+    );
+    try {
+      expect(init.error, "on_init_failure continue: init() must resolve").toBeUndefined();
+      const details = init.client.getStringListDetails("any-key");
+      expect(details.reason).toBe("ERROR");
+      expect(details.errorCode).toBe("PROVIDER_NOT_READY");
+      expect(details.value ?? null).toBeNull();
+    } finally {
+      await init.close();
+    }
+  }, 20000);
+
+  it("pre-ready JSON details report PROVIDER_NOT_READY", async () => {
+    const init = await initFailureClient(
+      "continue",
+      ["http://127.0.0.1:1", "http://127.0.0.1:2"],
+      [],
+      undefined,
+      500
+    );
+    try {
+      expect(init.error, "on_init_failure continue: init() must resolve").toBeUndefined();
+      const details = init.client.getJSONDetails("any-key");
+      expect(details.reason).toBe("ERROR");
+      expect(details.errorCode).toBe("PROVIDER_NOT_READY");
+      expect(details.value ?? null).toBeNull();
+    } finally {
+      await init.close();
+    }
+  }, 20000);
+
+  it("pre-ready enabled returns false", async () => {
+    const init = await initFailureClient(
+      "continue",
+      ["http://127.0.0.1:1", "http://127.0.0.1:2"],
+      [],
+      undefined,
+      500
+    );
+    try {
+      expect(init.error, "on_init_failure continue: init() must resolve").toBeUndefined();
+      const client = init.client;
+      expect(client.isEnabled("any-flag")).toBe(false);
+    } finally {
+      await init.close();
+    }
+  }, 20000);
+
+  it("pre-ready INT get_or_raise raises missing_default", async () => {
+    const init = await initFailureClient(
+      "continue",
+      ["http://127.0.0.1:1", "http://127.0.0.1:2"],
+      [],
+      undefined,
+      500
+    );
+    try {
+      expect(init.error, "on_init_failure continue: init() must resolve").toBeUndefined();
+      const client = init.client;
+      expect(() => client.getInt("any-key")).toThrow(/^No value found for key "/);
+    } finally {
+      await init.close();
+    }
+  }, 20000);
+
+  it("pre-ready DOUBLE get_or_raise raises missing_default", async () => {
+    const init = await initFailureClient(
+      "continue",
+      ["http://127.0.0.1:1", "http://127.0.0.1:2"],
+      [],
+      undefined,
+      500
+    );
+    try {
+      expect(init.error, "on_init_failure continue: init() must resolve").toBeUndefined();
+      const client = init.client;
+      expect(() => client.getNumber("any-key")).toThrow(/^No value found for key "/);
+    } finally {
+      await init.close();
+    }
+  }, 20000);
+
+  it("pre-ready BOOLEAN get_or_raise raises missing_default", async () => {
+    const init = await initFailureClient(
+      "continue",
+      ["http://127.0.0.1:1", "http://127.0.0.1:2"],
+      [],
+      undefined,
+      500
+    );
+    try {
+      expect(init.error, "on_init_failure continue: init() must resolve").toBeUndefined();
+      const client = init.client;
+      expect(() => client.getBool("any-key")).toThrow(/^No value found for key "/);
+    } finally {
+      await init.close();
+    }
+  }, 20000);
+
+  it("pre-ready STRING_LIST get_or_raise raises missing_default", async () => {
+    const init = await initFailureClient(
+      "continue",
+      ["http://127.0.0.1:1", "http://127.0.0.1:2"],
+      [],
+      undefined,
+      500
+    );
+    try {
+      expect(init.error, "on_init_failure continue: init() must resolve").toBeUndefined();
+      const client = init.client;
+      expect(() => client.getStringList("any-key")).toThrow(/^No value found for key "/);
+    } finally {
+      await init.close();
+    }
+  }, 20000);
+
+  it("pre-ready DURATION get_or_raise raises missing_default", async () => {
+    const init = await initFailureClient(
+      "continue",
+      ["http://127.0.0.1:1", "http://127.0.0.1:2"],
+      [],
+      undefined,
+      500
+    );
+    try {
+      expect(init.error, "on_init_failure continue: init() must resolve").toBeUndefined();
+      const client = init.client;
+      expect(() => client.getDuration("any-key")).toThrow(/^No value found for key "/);
+    } finally {
+      await init.close();
+    }
+  }, 20000);
+
+  it("pre-ready JSON get_or_raise raises missing_default", async () => {
+    const init = await initFailureClient(
+      "continue",
+      ["http://127.0.0.1:1", "http://127.0.0.1:2"],
+      [],
+      undefined,
+      500
+    );
+    try {
+      expect(init.error, "on_init_failure continue: init() must resolve").toBeUndefined();
+      const client = init.client;
+      expect(() => client.getJSON("any-key")).toThrow(/^No value found for key "/);
+    } finally {
+      await init.close();
+    }
+  }, 20000);
+
   it("init with on_init_failure fail raises at once when every delivery leg answers 404", async () => {
     const init = await initFailureClient("fail", [], [404, 404], undefined, 8000);
     try {
@@ -482,7 +715,7 @@ describe("get_or_raise", () => {
       async () => {
         await withClient({}, (client) => {
           expect(() => client.getString("qf1.secret.keyset.missing")).toThrow(
-            /\bqf1 (malformed|unsupported_version|invalid_keyset_name|keyset_missing|keyset_invalid|key_not_held|invalid_ephemeral_key|decrypt_failed)\b|\bdecryptWith\b/
+            /\bqf1 (malformed|unsupported_version|invalid_keyset_name|keyset_missing|keyset_invalid|key_not_held|invalid_ephemeral_key|decrypt_failed)\b/
           );
           let raised: unknown;
           try {
@@ -511,7 +744,7 @@ describe("get_or_raise", () => {
       async () => {
         await withClient({}, (client) => {
           expect(() => client.getString("qf1.secret.key.not.held")).toThrow(
-            /\bqf1 (malformed|unsupported_version|invalid_keyset_name|keyset_missing|keyset_invalid|key_not_held|invalid_ephemeral_key|decrypt_failed)\b|\bdecryptWith\b/
+            /\bqf1 (malformed|unsupported_version|invalid_keyset_name|keyset_missing|keyset_invalid|key_not_held|invalid_ephemeral_key|decrypt_failed)\b/
           );
           let raised: unknown;
           try {
@@ -540,7 +773,7 @@ describe("get_or_raise", () => {
       async () => {
         await withClient({}, (client) => {
           expect(() => client.getString("qf1.secret.cross.keyset")).toThrow(
-            /\bqf1 (malformed|unsupported_version|invalid_keyset_name|keyset_missing|keyset_invalid|key_not_held|invalid_ephemeral_key|decrypt_failed)\b|\bdecryptWith\b/
+            /\bqf1 (malformed|unsupported_version|invalid_keyset_name|keyset_missing|keyset_invalid|key_not_held|invalid_ephemeral_key|decrypt_failed)\b/
           );
           let raised: unknown;
           try {
@@ -569,7 +802,7 @@ describe("get_or_raise", () => {
       async () => {
         await withClient({}, (client) => {
           expect(() => client.getString("qf1.secret.tampered.header")).toThrow(
-            /\bqf1 (malformed|unsupported_version|invalid_keyset_name|keyset_missing|keyset_invalid|key_not_held|invalid_ephemeral_key|decrypt_failed)\b|\bdecryptWith\b/
+            /\bqf1 (malformed|unsupported_version|invalid_keyset_name|keyset_missing|keyset_invalid|key_not_held|invalid_ephemeral_key|decrypt_failed)\b/
           );
           let raised: unknown;
           try {
@@ -598,7 +831,7 @@ describe("get_or_raise", () => {
       async () => {
         await withClient({}, (client) => {
           expect(() => client.getString("qf1.secret.keyset.name.invalid")).toThrow(
-            /\bqf1 (malformed|unsupported_version|invalid_keyset_name|keyset_missing|keyset_invalid|key_not_held|invalid_ephemeral_key|decrypt_failed)\b|\bdecryptWith\b/
+            /\bqf1 (malformed|unsupported_version|invalid_keyset_name|keyset_missing|keyset_invalid|key_not_held|invalid_ephemeral_key|decrypt_failed)\b/
           );
           let raised: unknown;
           try {
@@ -627,7 +860,7 @@ describe("get_or_raise", () => {
       async () => {
         await withClient({}, (client) => {
           expect(() => client.getString("qf1.secret.trailing.colon")).toThrow(
-            /\bqf1 (malformed|unsupported_version|invalid_keyset_name|keyset_missing|keyset_invalid|key_not_held|invalid_ephemeral_key|decrypt_failed)\b|\bdecryptWith\b/
+            /\bqf1 (malformed|unsupported_version|invalid_keyset_name|keyset_missing|keyset_invalid|key_not_held|invalid_ephemeral_key|decrypt_failed)\b/
           );
           let raised: unknown;
           try {
@@ -656,7 +889,7 @@ describe("get_or_raise", () => {
       async () => {
         await withClient({}, (client) => {
           expect(() => client.getString("qf1.secret.low.order.ephemeral")).toThrow(
-            /\bqf1 (malformed|unsupported_version|invalid_keyset_name|keyset_missing|keyset_invalid|key_not_held|invalid_ephemeral_key|decrypt_failed)\b|\bdecryptWith\b/
+            /\bqf1 (malformed|unsupported_version|invalid_keyset_name|keyset_missing|keyset_invalid|key_not_held|invalid_ephemeral_key|decrypt_failed)\b/
           );
           let raised: unknown;
           try {
@@ -669,14 +902,6 @@ describe("get_or_raise", () => {
         });
       }
     );
-  });
-
-  it("raises unable_to_decrypt for a value that still carries decryptWith", async () => {
-    await withClient({}, (client) => {
-      expect(() => client.getString("qf1.legacy.decrypt.with")).toThrow(
-        /\bqf1 (malformed|unsupported_version|invalid_keyset_name|keyset_missing|keyset_invalid|key_not_held|invalid_ephemeral_key|decrypt_failed)\b|\bdecryptWith\b/
-      );
-    });
   });
 
   it("raises an error if an env-var-provided duration 30s cannot be coerced", async () => {

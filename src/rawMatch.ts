@@ -13,9 +13,9 @@ import type { Evaluator } from "./evaluator";
  * Server-safe dependency resolver.
  *
  * Returns the matched Value for a key WITHOUT reading process.env and WITHOUT
- * decrypting. Instead, it records dependencies (decryptWith keys and providedBy
- * ENV_VAR pointers) so a downstream client (customer SDK running in customer
- * runtime) can resolve them.
+ * decrypting. Instead, it records dependencies (providedBy ENV_VAR pointers)
+ * so a downstream client (customer SDK running in customer runtime) can
+ * resolve them. A secret's value is returned as its stored qf1 string.
  *
  * Mirrors api-prefab Core/src/main/java/cloud/prefab/server/services/
  * ConfigDependencyResolver.java.
@@ -30,7 +30,7 @@ export class ConfigDependencyResolver {
   }
 
   resolveWithDependencies(key: string, envID: string, contexts: Contexts): RawMatch | undefined {
-    const config = this.resolve(key, envID, contexts, new Set());
+    const config = this.resolve(key, envID, contexts);
     if (config === undefined) return undefined;
     return { config };
   }
@@ -38,14 +38,8 @@ export class ConfigDependencyResolver {
   private resolve(
     key: string,
     envID: string,
-    contexts: Contexts,
-    visited: Set<string>
+    contexts: Contexts
   ): RawConfigWithDependencies | undefined {
-    if (visited.has(key)) {
-      return undefined;
-    }
-    visited.add(key);
-
     const cfg = this.store.get(key);
     if (cfg === undefined) return undefined;
 
@@ -54,23 +48,6 @@ export class ConfigDependencyResolver {
 
     const val: Value = match.value;
     const dependencies: RawDependency[] = [];
-
-    // Nested decryptWith: recursively resolve the key-config's own dependencies.
-    if (val.confidential && val.decryptWith) {
-      const keyConfig = this.resolve(
-        val.decryptWith,
-        envID,
-        contexts,
-        new Set(visited) // copy so sibling branches don't pollute each other
-      );
-      if (keyConfig !== undefined) {
-        dependencies.push({
-          dependencyType: "decryptWith",
-          source: val.decryptWith,
-          config: keyConfig,
-        });
-      }
-    }
 
     // Provided ENV_VAR: record the pointer without reading process.env.
     if (val.type === "provided" && val.value && typeof val.value === "object") {

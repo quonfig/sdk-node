@@ -1,7 +1,7 @@
 import type { ConfigTypeString, Contexts, GetValue, Value, ValueType } from "./types";
 import type { ConfigStore } from "./store";
 import type { Evaluator } from "./evaluator";
-import { KeysetCache, Qf1Error, QuonfigDecryptionError, decryptQf1 } from "./qf1";
+import { KeysetCache, Qf1Error, decryptQf1 } from "./qf1";
 import { InvalidDurationError, parseDurationMillis } from "./duration";
 import { createHash } from "crypto";
 
@@ -45,7 +45,8 @@ const DECRYPTED = new WeakMap<
 function resolveSecret(
   val: Value,
   configKey: string,
-  cacheKey: object
+  cacheKey: object,
+  warn: ((message: string) => void) | undefined
 ): { resolved: Value; reportableValue: GetValue } {
   if (val.type !== "string" || typeof val.value !== "string") {
     throw new Qf1Error(
@@ -75,7 +76,7 @@ function resolveSecret(
       raw = process.env[name];
       return raw;
     },
-    { configKey, cache: KEYSETS }
+    { configKey, cache: KEYSETS, warn }
   );
   const resolved: Value = { type: "string", value: plaintext, confidential: true };
   DECRYPTED.set(cacheKey, { ciphertext, keyset: keyset!, raw, resolved });
@@ -91,14 +92,20 @@ function resolveSecret(
  * - JSON parsing
  */
 export class Resolver {
-  // Unused since the decryptWith key lookup was removed (qfg-8seuf.8); kept so
-  // the exported constructor's signature does not change.
+  // Not read by the resolver itself; kept so the exported constructor's
+  // signature does not change.
   private store: ConfigStore;
   private evaluator: Evaluator;
+  private warn: ((message: string) => void) | undefined;
 
-  constructor(store: ConfigStore, evaluator: Evaluator) {
+  /**
+   * `warn` receives SDK warnings raised while resolving, such as the one
+   * warning about future-version entries skipped in a keyset env var.
+   */
+  constructor(store: ConfigStore, evaluator: Evaluator, warn?: (message: string) => void) {
     this.store = store;
     this.evaluator = evaluator;
+    this.warn = warn;
   }
 
   /**
@@ -106,9 +113,6 @@ export class Resolver {
    * - values of a secret (`configType` "secret"): decrypted as qf1
    * - provided values (ENV_VAR lookup)
    * - redaction of confidential values for telemetry
-   *
-   * A value that still carries `decryptWith` (the old secrets format) is an
-   * error: this SDK no longer reads it (spec 13.3 R1).
    *
    * `storedValue` is the installed value object `val` was copied from; it keys
    * the decrypted-secret cache (without it, `val` itself is the key).
@@ -122,18 +126,8 @@ export class Resolver {
     configType?: ConfigTypeString,
     storedValue?: object
   ): { resolved: Value; reportableValue?: GetValue } {
-    // Any decryptWith other than undefined, null or "" is the old format,
-    // whatever its JSON type (spec 13.3 R1). No key config is read.
-    const decryptWith: unknown = val.decryptWith;
-    if (decryptWith !== undefined && decryptWith !== null && decryptWith !== "") {
-      throw new QuonfigDecryptionError(
-        "decrypt_with_not_supported",
-        `config "${configKey}" has a value that carries decryptWith, the old secrets format, which this SDK no longer reads; store it as a qf1 secret in secrets/`
-      );
-    }
-
     if (configType === "secret") {
-      return resolveSecret(val, configKey, storedValue ?? val);
+      return resolveSecret(val, configKey, storedValue ?? val, this.warn);
     }
 
     // Handle provided values (ENV_VAR)

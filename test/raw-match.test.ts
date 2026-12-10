@@ -70,8 +70,9 @@ describe("Quonfig.getRawMatch", () => {
     ]);
   });
 
-  it("returns ciphertext + nested decryptWith dependency whose inner config has providedBy", async () => {
-    // Use a deliberately invalid ciphertext — if decrypt() were called, it would throw.
+  it("reports no dependency for a value with a leftover decryptWith field (3.0.0)", async () => {
+    // decryptWith is no longer read: it is an unknown field, so the value is
+    // returned as stored and the named config is not looked up.
     const q = await makeClient(
       envelope([
         {
@@ -84,7 +85,7 @@ describe("Quonfig.getRawMatch", () => {
             rules: [
               alwaysTrue({
                 type: "string",
-                value: "not-a-real-ciphertext--would-fail-decrypt",
+                value: "stored-value",
                 confidential: true,
                 decryptWith: "encryption-key",
               }),
@@ -97,101 +98,16 @@ describe("Quonfig.getRawMatch", () => {
           type: "config",
           valueType: "string",
           sendToClientSdk: false,
-          default: {
-            rules: [
-              alwaysTrue({
-                type: "provided",
-                value: { source: "ENV_VAR", lookup: "QUONFIG_ENCRYPTION_KEY" },
-                confidential: true,
-              }),
-            ],
-          },
+          default: { rules: [alwaysTrue({ type: "string", value: "the-key" })] },
         },
       ])
     );
 
-    // Must not throw — decrypt() must NOT be called.
     const raw = q.getRawMatch("db.password");
     expect(raw).toBeDefined();
-    expect(raw!.config.key).toBe("db.password");
-    expect(raw!.config.value).toBe("not-a-real-ciphertext--would-fail-decrypt");
+    expect(raw!.config.value).toBe("stored-value");
     expect(raw!.config.confidential).toBe(true);
-
-    const deps = raw!.config.dependencies ?? [];
-    const decryptDep = deps.find((d) => d.dependencyType === "decryptWith");
-    expect(decryptDep).toBeDefined();
-    expect(decryptDep!.source).toBe("encryption-key");
-    expect(decryptDep!.config).toBeDefined();
-    expect(decryptDep!.config!.key).toBe("encryption-key");
-    expect(decryptDep!.config!.value).toEqual({
-      source: "ENV_VAR",
-      lookup: "QUONFIG_ENCRYPTION_KEY",
-    });
-    expect(decryptDep!.config!.dependencies).toEqual([
-      { dependencyType: "providedBy", source: "QUONFIG_ENCRYPTION_KEY" },
-    ]);
-  });
-
-  it("does NOT infinite loop on decryptWith cycles (A -> B -> A)", async () => {
-    const q = await makeClient(
-      envelope([
-        {
-          id: "cfg-a",
-          key: "cycle.a",
-          type: "config",
-          valueType: "string",
-          sendToClientSdk: false,
-          default: {
-            rules: [
-              alwaysTrue({
-                type: "string",
-                value: "cipher-a",
-                confidential: true,
-                decryptWith: "cycle.b",
-              }),
-            ],
-          },
-        },
-        {
-          id: "cfg-b",
-          key: "cycle.b",
-          type: "config",
-          valueType: "string",
-          sendToClientSdk: false,
-          default: {
-            rules: [
-              alwaysTrue({
-                type: "string",
-                value: "cipher-b",
-                confidential: true,
-                decryptWith: "cycle.a",
-              }),
-            ],
-          },
-        },
-      ])
-    );
-
-    const raw = q.getRawMatch("cycle.a");
-    expect(raw).toBeDefined();
-    expect(raw!.config.key).toBe("cycle.a");
-    expect(raw!.config.value).toBe("cipher-a");
-
-    // The chain should terminate when the cycle is detected. Walk the tree and
-    // assert it bottoms out (no dependency referencing cycle.a re-appears below cycle.a).
-    const seen = new Set<string>();
-    let curKey: string | undefined = raw!.config.key;
-    let curDeps = raw!.config.dependencies;
-    let depth = 0;
-    while (curKey && !seen.has(curKey) && depth < 10) {
-      seen.add(curKey);
-      const d = (curDeps ?? []).find((x) => x.dependencyType === "decryptWith");
-      if (!d) break;
-      curKey = d.config?.key;
-      curDeps = d.config?.dependencies;
-      depth++;
-    }
-    expect(depth).toBeLessThan(10);
+    expect(raw!.config.dependencies).toBeUndefined();
   });
 
   it("returns undefined when the key is not in the store", async () => {
