@@ -2,8 +2,10 @@
 
 ## Unreleased
 
-The next release is 3.0.0, a major: the old `decryptWith` secrets format is removed, and getters no
-longer throw while `init()` is still running.
+## 3.0.0 - 2026-12-14
+
+A major release: the old `decryptWith` secrets format is removed, and getters no longer throw while
+`init()` is still running.
 
 ### BREAKING
 
