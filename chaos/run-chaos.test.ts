@@ -32,6 +32,7 @@ import { evaluate } from "./expressions";
 import { ChaosProbe } from "./probe";
 import {
   isTerminal,
+  finalizeExpectation,
   loadExpectations,
   newTimelineState,
   stepExpectation,
@@ -287,6 +288,7 @@ async function runScenario(
   pass: number;
   fail: number;
   skipped: string[];
+  notApplicable: string[];
   details: string[];
   chaosErrors: string[];
 }> {
@@ -427,7 +429,12 @@ async function runScenario(
     const elapsed = Date.now() - baseline;
     let allTerminal = true;
     for (const s of states) {
-      const r = stepExpectation(s, () => evaluate(s.exp.assert, probe), elapsed, Date.now());
+      // Rule 5 runner view: the client object exists from construction, so
+      // hasClient is always true and a not_applicable key is inert here.
+      const r = stepExpectation(s, () => evaluate(s.exp.assert, probe), elapsed, Date.now(), {
+        hasClient: true,
+        initState: probe.initState,
+      });
       if (r) s.skippedLeaves = r.skipped;
       if (!isTerminal(s)) allTerminal = false;
     }
@@ -435,8 +442,8 @@ async function runScenario(
     await sleep(pollMs);
   }
 
-  // Anything still pending = failure.
-  for (const s of states) if (!s.passed && !s.skipped) s.failed = true;
+  // Anything still open = failure (or NOT_APPLICABLE under rule 5).
+  for (const s of states) finalizeExpectation(s);
 
   // Read the summary before close(), which reports disconnected.
   const counters = quonfig.supervisorCounters();
@@ -448,6 +455,7 @@ async function runScenario(
   let fail = 0;
   let skippedCount = 0;
   const skipped: string[] = [];
+  const notApplicable: string[] = [];
   for (const s of states) {
     for (const leaf of s.skippedLeaves) skipped.push(`exp[${s.idx}] SKIPPED ${leaf}`);
     const partial =
@@ -457,6 +465,10 @@ async function runScenario(
       details.push(
         `SKIP  exp[${s.idx}] within=${s.exp.within_ms}ms hold=${s.exp.must_hold_for_ms ?? 0}ms${afterLabel(s.exp)}: ${s.exp.assert} — ${s.lastReason}`
       );
+    } else if (s.notApplicable) {
+      const line = `NOT_APPLICABLE  exp[${s.idx}] within=${s.exp.within_ms}ms hold=${s.exp.must_hold_for_ms ?? 0}ms${afterLabel(s.exp)}: ${s.exp.assert} — when ${s.exp.not_applicable?.when} (${s.notApplicableTicks} ticks): ${s.exp.not_applicable?.reason}`;
+      notApplicable.push(line);
+      details.push(line);
     } else if (s.passed) {
       pass++;
       details.push(
@@ -471,9 +483,9 @@ async function runScenario(
   }
   for (const e of chaosErrors) details.push(`FAIL  chaos: ${e}`);
   details.push(
-    `summary: ${pass} passed, ${fail} failed, ${skippedCount} skipped, ${chaosErrors.length} chaos event error(s) (${summaryState})`
+    `summary: ${pass} passed, ${fail} failed, ${skippedCount} skipped, ${notApplicable.length} not applicable, ${chaosErrors.length} chaos event error(s) (${summaryState})`
   );
-  return { pass, fail, skipped, details, chaosErrors };
+  return { pass, fail, skipped, notApplicable, details, chaosErrors };
 }
 
 // ----- entry point -----
@@ -489,6 +501,8 @@ const tp = new Toxiproxy(TOXI_URL);
 // Run-end tally of every expression leaf the rig could not evaluate, so a skip
 // is never silent (qfg-goi1.1.2).
 const skipTally: string[] = [];
+// Run-end tally of NOT_APPLICABLE expectations (rule 5), each with its reason.
+const notApplicableTally: string[] = [];
 
 const scenariosDir = chaosScenariosDir();
 const files = fs
@@ -521,6 +535,8 @@ describe("chaos harness (qfg-47c2.7)", { timeout: 30 * 60 * 1000 }, () => {
   afterAll(() => {
     console.log(`skipped expressions: ${skipTally.length}`);
     for (const line of skipTally) console.log(`  ${line}`);
+    console.log(`not applicable: ${notApplicableTally.length}`);
+    for (const line of notApplicableTally) console.log(`  ${line}`);
   });
 
   for (const file of files) {
@@ -538,6 +554,8 @@ describe("chaos harness (qfg-47c2.7)", { timeout: 30 * 60 * 1000 }, () => {
           const result = await runScenario(tp, run, expectations, apiURL, SSE_PORT, POLL_MS);
           for (const line of result.details) console.log(line);
           for (const leaf of result.skipped) skipTally.push(`${base} / ${run.name}: ${leaf}`);
+          for (const line of result.notApplicable)
+            notApplicableTally.push(`${base} / ${run.name}: ${line}`);
           expect(result.chaosErrors, "chaos event(s) failed or were not understood").toEqual([]);
           expect(result.fail, `${result.fail} expectation(s) failed`).toBe(0);
         });
