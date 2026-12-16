@@ -47,7 +47,7 @@ jobs:
           path: integration-test-data
           # Must equal the pin in test.yaml, chaos.yaml and failover-chaos.yaml:
           # test.yaml runs scripts/check-itd-refs.sh, which fails when they differ.
-          ref: v2026.12.16.1 # qf2 secrets test data; qf1 future-entry stand-in is now qf3 (qfg-71so0.2)
+          ref: v2026.12.16.3 # qf2 generator target for node; qf1 version-qf3 negative (qfg-71so0.4)
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:

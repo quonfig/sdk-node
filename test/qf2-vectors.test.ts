@@ -49,7 +49,7 @@ const QF2_PATH = resolve(ITD, "qf2-vectors.json");
 const QF1_PATH = resolve(ITD, "qf1-vectors.json");
 if (!existsSync(QF2_PATH)) {
   throw new Error(
-    `[qf2 vectors] ${QF2_PATH} not found. Clone integration-test-data (v2026.12.16.1 or later) as a sibling to sdk-node.`
+    `[qf2 vectors] ${QF2_PATH} not found. Clone integration-test-data (v2026.12.16.3 or later) as a sibling to sdk-node.`
   );
 }
 
@@ -441,24 +441,13 @@ describe("qf1 vectors through the prefix dispatcher", () => {
     }
   });
 
-  it("every negative but version-qf2 fails with its qf1 class", () => {
-    for (const n of Q1.negative.filter((n: any) => n.name !== "version-qf2")) {
+  it("every negative fails with its own expected class", () => {
+    for (const n of Q1.negative) {
       expect([
         n.name,
         classOf(() => decryptSecret(n.ciphertext, lookupOver(n.env).lookup)),
       ]).toEqual([n.name, n.expectedError]);
     }
-  });
-
-  it("version-qf2 (qf1 vector) is unsupported_version on the qf1 path but malformed here", () => {
-    // OPEN, qf2 spec 16 item 7: `qf2` + a qf1-sized body goes to the qf2 path,
-    // whose 1136-byte minimum makes it malformed, as the Go reference does.
-    const n = Q1.negative.find((n: any) => n.name === "version-qf2");
-    expect(n.expectedError).toBe("unsupported_version");
-    expect(classOf(() => decryptQf1(n.ciphertext, lookupOver(n.env).lookup))).toBe(
-      "unsupported_version"
-    );
-    expect(classOf(() => decryptSecret(n.ciphertext, lookupOver(n.env).lookup))).toBe("malformed");
   });
 
   it("qf3: and qf10: are unsupported_version", () => {

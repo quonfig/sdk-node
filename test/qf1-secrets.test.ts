@@ -630,14 +630,7 @@ describe("error text never carries key material, ciphertext payload or plaintext
       const logger = makeLogger();
       const client = await wireClient([secret("leak.check", n.ciphertext)], { logger });
       const err = errorOf(() => client.getString("leak.check"));
-      if (n.name === "version-qf2") {
-        // OPEN (qf2 spec 16 item 7): a qf2-reading SDK sends `qf2:` + a
-        // qf1-sized body to the qf2 path, where it is below the 1136-byte
-        // minimum: malformed, as the Go reference does, not unsupported_version.
-        expect(err.message).toMatch(/\bqf2 malformed: /);
-      } else {
-        expect(err.message).toMatch(new RegExp(`\\bqf1 ${n.expectedError}: `));
-      }
+      expect(err.message).toMatch(new RegExp(`\\bqf1 ${n.expectedError}: `));
       const text = surfaces(
         err,
         logger.warn.mock.calls.map((c) => String(c[0]))

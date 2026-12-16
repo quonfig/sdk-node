@@ -35,7 +35,7 @@ jobs:
           # Pinned to a tag (not main) so a typo in shared YAML can't
           # break every SDK's CI at once. Bump to a newer tag when
           # adopting new test cases. See integration-test-data/RELEASING.md.
-          ref: v2026.12.16.1 # qf2 secrets test data; qf1 future-entry stand-in is now qf3 (qfg-71so0.2)
+          ref: v2026.12.16.3 # qf2 generator target for node; qf1 version-qf3 negative (qfg-71so0.4)
 
       - name: Check integration-test-data refs match across workflows
         working-directory: sdk-node

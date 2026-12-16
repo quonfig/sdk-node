@@ -70,7 +70,7 @@ jobs:
           # deliberately rev'd. Must equal the pin in test.yaml and
           # failover-chaos.yaml: test.yaml runs scripts/check-itd-refs.sh,
           # which fails when they differ (qfg-6vno.7).
-          ref: v2026.12.16.1 # qf2 secrets test data; qf1 future-entry stand-in is now qf3 (qfg-71so0.2)
+          ref: v2026.12.16.3 # qf2 generator target for node; qf1 version-qf3 negative (qfg-71so0.4)
 
       - name: Checkout api-delivery
         if: env.HAS_REPO_TOKEN == 'true'
