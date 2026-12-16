@@ -1,7 +1,8 @@
 import type { ConfigTypeString, Contexts, GetValue, Value, ValueType } from "./types";
 import type { ConfigStore } from "./store";
 import type { Evaluator } from "./evaluator";
-import { KeysetCache, Qf1Error, decryptQf1 } from "./qf1";
+import { KeysetCache, Qf1Error } from "./qf1";
+import { decryptSecret } from "./qf2";
 import { InvalidDurationError, parseDurationMillis } from "./duration";
 import { createHash } from "crypto";
 
@@ -37,8 +38,8 @@ const DECRYPTED = new WeakMap<
 >();
 
 /**
- * A value of a secret: a qf1 string, decrypted with the keyset its header
- * names (spec 8). Any failure is a Qf1Error for this value only; the stored
+ * A value of a secret: a qf1 or qf2 string, decrypted with the keyset its
+ * header names (qf1 spec 8, qf2 spec 8). Any failure is a Qf1Error for this value only; the stored
  * string is never returned. Telemetry gets a redaction over the STORED
  * string, never over the plaintext (spec 13.5).
  */
@@ -52,7 +53,7 @@ function resolveSecret(
     throw new Qf1Error(
       "malformed",
       // Never echo the stored type: it is writer-controlled and unbounded.
-      `a secret value must be a string value holding a qf1 string, and this one is not (config "${configKey}")`
+      `a secret value must be a string value holding a qf1 or qf2 string, and this one is not (config "${configKey}")`
     );
   }
   const ciphertext = val.value;
@@ -69,7 +70,7 @@ function resolveSecret(
 
   let keyset: string | undefined;
   let raw: string | undefined;
-  const plaintext = decryptQf1(
+  const plaintext = decryptSecret(
     ciphertext,
     (name) => {
       keyset = name;
@@ -86,7 +87,7 @@ function resolveSecret(
 /**
  * Resolver handles post-evaluation value resolution:
  * - ENV_VAR provided values
- * - Decryption of secrets (qf1)
+ * - Decryption of secrets (qf1, qf2)
  * - Type coercion
  * - Duration parsing
  * - JSON parsing
@@ -110,7 +111,7 @@ export class Resolver {
 
   /**
    * Resolve a matched value. Handles:
-   * - values of a secret (`configType` "secret"): decrypted as qf1
+   * - values of a secret (`configType` "secret"): decrypted as qf1 or qf2
    * - provided values (ENV_VAR lookup)
    * - redaction of confidential values for telemetry
    *
