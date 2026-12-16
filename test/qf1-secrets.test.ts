@@ -284,7 +284,7 @@ describe("a keyset env var with future-version private entries", () => {
       .filter((line) => line.includes("newer secret format"));
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toContain("QUONFIG_KEYSET_TEST");
-    expect(warnings[0]).toContain("entry 2 (qf2)");
+    expect(warnings[0]).toContain("entry 2 (qf3)");
     expect(warnings[0]).toContain("entry 3 (qf3)");
     for (const piece of raw.split(",")) {
       const body = piece.trim().replace(/^qf\d+-priv-/, "");

@@ -115,9 +115,16 @@ returning your default.
 ## Secrets
 
 A secret is a document in your workspace's `secrets/` directory. It is a string config whose stored
-values are encrypted in the `qf1` format (`qf1:<KEYSET>:<fingerprint>:<payload>`). The SDK decrypts
-a value when you read it, so `getString("stripe.webhook.secret")` returns the plaintext. Create and
-change secrets with the `qfg` CLI; the SDK only reads them.
+values are encrypted in the `qf1` format (`qf1:<KEYSET>:<fingerprint>:<payload>`, X25519) or the
+post-quantum `qf2` format (`qf2:...`, the X-Wing KEM: X25519 together with ML-KEM-768). The SDK
+decrypts a value when you read it, so `getString("stripe.webhook.secret")` returns the plaintext.
+Create and change secrets with the `qfg` CLI; the SDK only reads them.
+
+**qf2 needs Node 24.7 or later.** That is the first Node with ML-KEM in `node:crypto`. The SDK still
+runs on Node 20.9 and later and does not check version numbers: it probes once per process whether
+`node:crypto` can do ML-KEM-768, SHA3-256 and SHAKE256. Where it cannot, each `qf2` value fails with
+`unsupported_runtime` (the message names what is missing and the Node version that has it), while
+`qf1` values, including those on the same keyset, keep working.
 
 **Keysets.** Each value names the keyset it is encrypted to, for example `QUONFIG_KEYSET_PROD`. The
 keyset name is also the name of the environment variable that holds that keyset's private keys in
@@ -125,7 +132,7 @@ your runtime:
 
 ```bash
 QUONFIG_KEYSET_PROD="qf1-priv-..."              # one key
-QUONFIG_KEYSET_PROD="qf1-priv-...,qf1-priv-..." # during a rotation: old and new key
+QUONFIG_KEYSET_PROD="qf1-priv-...,qf2-priv-..." # during a rotation: old and new key
 ```
 
 - Names match `QUONFIG_KEYSET` or `QUONFIG_KEYSET_<NAME>`, where `<NAME>` is `A-Z`, `0-9` and `_`
@@ -134,25 +141,33 @@ QUONFIG_KEYSET_PROD="qf1-priv-...,qf1-priv-..." # during a rotation: old and new
 - Entries are separated by commas. Spaces, tabs, CR and LF around an entry are ignored; any other
   character makes the whole keyset invalid. Order does not matter: the SDK finds the key by its
   fingerprint and never tries keys one by one.
-- A private key of a newer secret format (`qf2-priv-...`, `qf3-priv-...`, any `qfN-priv-` with N
-  above 1) is skipped, with one warning that names the keyset, the entry's position and its version,
-  never the key. The `qf1-priv-` keys beside it keep working, so you can add a newer key to the
-  variable before you upgrade. A variable that holds only newer keys has no `qf1` key: a `qf1` value
-  on it fails with `key_not_held`. Any other entry that is not a `qf1` private key still makes the
-  whole keyset invalid. This needs `@quonfig/node` 3.0.0 or newer.
+- `qf1-priv-` and `qf2-priv-` keys can sit in one variable, in any order. Each is exactly its prefix
+  and 43 base64url characters. A value is decrypted only with a key of its own format.
+- A private key of a newer secret format (`qf3-priv-...`, any `qfN-priv-` with N above 2) is
+  skipped, with one warning that names the keyset, the entry's position and its version, never the
+  key. The keys beside it keep working, so you can add a newer key to the variable before you
+  upgrade. Any other entry that is not a valid `qf1` or `qf2` private key makes the whole keyset
+  invalid, and that fails its `qf1` values too.
+- **Upgrading with a `qf2-priv-` key already in the variable:** releases before qf2 support skip a
+  `qf2-priv-` entry, even a truncated one. This release parses it, so a bad paste (a cut-off key)
+  that was silently skipped before now makes the whole keyset invalid. Check that the entry is the
+  full 52 characters before you upgrade.
+- On Node without X-Wing a `qf2-priv-` key is checked for its form only and otherwise left unused,
+  with no warning.
 - The SDK reads the keyset variable on every secret read. It parses a value once and re-parses it
   only when the variable's value changes; a decrypted value is reused until its stored ciphertext or
   the variable's value changes.
 
 **When a value cannot be decrypted** (the keyset variable is not set, it holds no key with the
 value's fingerprint, it is malformed, the value is corrupt, or the runtime's crypto library refuses
-X25519, as a FIPS-restricted OpenSSL does), only that read fails. Startup does not fail, and other
-configs and secrets on other keysets still work. The read behaves like any other unresolvable value:
-your default is returned, else `onNoDefault` applies, and the `*Details` getters report
-`reason: "ERROR"` with `errorCode: "GENERAL"`. The encrypted string is never returned as the value.
-The error message starts with `qf1 <class>:` (`keyset_missing`, `key_not_held`, `keyset_invalid`,
-`malformed`, `decrypt_failed`, ...) and names the keyset and the fingerprints needed and held. It
-never contains a key, the encrypted payload or the plaintext.
+X25519, as a FIPS-restricted OpenSSL does, or the value is `qf2` and Node cannot do X-Wing), only
+that read fails. Startup does not fail, and other configs and secrets on other keysets still work.
+The read behaves like any other unresolvable value: your default is returned, else `onNoDefault`
+applies, and the `*Details` getters report `reason: "ERROR"` with `errorCode: "GENERAL"`. The
+encrypted string is never returned as the value. The error message starts with `qf1 <class>:` or
+`qf2 <class>:` (`keyset_missing`, `key_not_held`, `keyset_invalid`, `malformed`, `decrypt_failed`,
+`unsupported_runtime`, ...) and names the keyset and the fingerprints needed and held. It never
+contains a key, the encrypted payload or the plaintext.
 
 **Telemetry** reports a secret evaluation with type `secret` and a redacted value (`*****` plus a
 short hash of the stored encrypted string), never the plaintext.
@@ -164,15 +179,16 @@ directory named `*.json`) is skipped with one warning that names its path, never
 startup goes on; other files and subdirectories are ignored.
 
 **Detecting the error.** Every secret read failure has `err.name === "QuonfigDecryptionError"` and
-an `err.code`: the qf1 class (`keyset_missing`, `key_not_held`, ...). It also carries `keyset`,
-`fingerprint`, `held` (fingerprints) or `entry` (a 1-based position) when they apply. Compare `name`
-and `code`, not the message text.
+an `err.code`: the class (`keyset_missing`, `key_not_held`, `unsupported_runtime`, ...). It also
+carries `keyset`, `fingerprint`, `held` (fingerprints) or `entry` (a 1-based position) when they
+apply. Compare `name` and `code`, not the message text.
 
 **Minimum version.** Secrets need `@quonfig/node` 2.3.0 or newer. Earlier releases do not read `qf1`
 secrets. Over the wire (`sdkKey`) they return the encrypted string as the value, with no error. In
 datadir mode they never open `secrets/`: a secret-only key is missing, and a key that still has an
 old copy in `configs/` is served from that copy. Upgrade every backend that reads a secret before
-you create it.
+you create it. `qf2` secrets need the first release with qf2 support (see the CHANGELOG) on Node
+24.7 or later; older releases fail a `qf2` value with `unsupported_version`.
 
 ## Options
 

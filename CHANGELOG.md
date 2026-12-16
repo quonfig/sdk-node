@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### Added
+
+- Read `qf2` secrets, the post-quantum format (X-Wing: X25519 and ML-KEM-768), beside `qf1`
+  (qfg-71so0.4). A keyset variable may hold `qf1-priv-` and `qf2-priv-` keys together; each value is
+  decrypted only with a key of its own format. qf2 needs Node 24.7 or later, found by probing
+  `node:crypto` once per process, not by version number. On older Node a `qf2` value fails with the
+  new `unsupported_runtime` class and `qf1` values keep working. No new dependency; `engines.node`
+  is unchanged.
+
+### Changed
+
+- A `qf2-priv-` entry in a keyset variable is now parsed instead of skipped, so a malformed one (a
+  bad paste) makes the whole keyset `keyset_invalid`, including its `qf1` values. Check that each
+  `qf2-priv-` entry is whole (52 characters) before upgrading. `qf3-priv-` and later entries are
+  still skipped with a warning.
+- `key_not_held` messages mark each held fingerprint with its format once the keyset holds a `qf2`
+  key. A `qf1`-only keyset's message is unchanged.
+
 ## 3.0.0 - 2026-12-14
 
 A major release: the old `decryptWith` secrets format is removed, and getters no longer throw while

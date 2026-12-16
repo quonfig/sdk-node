@@ -1,7 +1,11 @@
 /**
- * qf1 secrets: the READ side (decrypt, private key entries, keyset env vars).
+ * qf1 secrets: the READ side (decrypt, private key entries, keyset env vars),
+ * and the machinery qf2 shares with it (errors, base64url, HKDF, AES-GCM, the
+ * keyset env var, which holds entries of both formats). The qf2 path itself
+ * is src/qf2.ts; the key agreement primitives are src/xwing.ts.
  *
- * Normative spec: project/plans/secrets-qf1-spec.md (approved 2026-11-24).
+ * Normative spec: project/plans/secrets-qf1-spec.md (approved 2026-11-24),
+ * and for qf2 project/plans/secrets-qf2-spec.md (a delta on it).
  *
  *   qf1:<KEYSET>:<FINGERPRINT>:<base64url-no-pad(E || C || T)>
  *
@@ -10,20 +14,22 @@
  * private key is found by (keyset name, fingerprint), never by trying keys.
  * `node:crypto` only. The SDK never encrypts qf1; writers live in the CLI.
  *
- * Error text (spec 9.2): every message is `qf1 <class>: ...` and names
+ * Error text (spec 9.2): every message is `qf1 <class>: ...` (`qf2 ...` on the
+ * qf2 path) and names
  * keysets, fingerprints and entry positions only, never a key entry, any part
  * of an env var value, the payload, the plaintext or any derived secret.
  */
 
+import { createDecipheriv, createHash, createHmac, getFips } from "crypto";
+
 import {
-  createDecipheriv,
-  createHash,
-  createHmac,
-  createPrivateKey,
-  createPublicKey,
-  diffieHellman,
-  getFips,
-} from "crypto";
+  isAllZero,
+  x25519PublicRaw,
+  x25519Raw,
+  xwingAvailable,
+  xwingKeyFromSeed,
+  type XwingKey,
+} from "./xwing";
 
 // ---- Constants (spec 5.1, 6.1) ----------------------------------------------
 
@@ -32,13 +38,14 @@ const OKM_LENGTH = 44;
 const TAG_LENGTH = 16;
 const MIN_PAYLOAD = 32 + TAG_LENGTH;
 const PRIVATE_KEY_PREFIX = "qf1-priv-";
+const QF2_PRIVATE_KEY_PREFIX = "qf2-priv-";
 const ENTRY_BODY_CHARS = 43;
 
 /** Spec 2, a full-string match (JS `$` without the m flag is end of input). */
 export const KEYSET_NAME_RE = /^QUONFIG_KEYSET(?:_[A-Z0-9]+)*$/;
-const FINGERPRINT_RE = /^[0-9a-f]{8}$/;
+export const FINGERPRINT_RE = /^[0-9a-f]{8}$/;
 const BASE64URL_RE = /^[A-Za-z0-9_-]+$/;
-const OTHER_VERSION_RE = /^qf[1-9][0-9]*:/;
+export const OTHER_VERSION_RE = /^qf[1-9][0-9]*:/;
 
 // ---- Errors (spec 9) ---------------------------------------------------------
 
@@ -51,7 +58,11 @@ export type Qf1ErrorCode =
   | "key_not_held"
   | "invalid_ephemeral_key"
   | "decrypt_failed"
-  | "invalid_key_entry";
+  | "invalid_key_entry"
+  | "unsupported_runtime";
+
+/** The secret format whose reader raised an error: its message prefix. */
+export type SecretFormat = "qf1" | "qf2";
 
 /** Public facts an error may carry (spec 9.2): names, fingerprints, positions. */
 export interface Qf1ErrorFields {
@@ -66,8 +77,8 @@ export const DECRYPTION_ERROR_NAME = "QuonfigDecryptionError";
 
 /**
  * sdk-node's unable-to-decrypt error. Detect it with
- * `err.name === "QuonfigDecryptionError"` and branch on `err.code`, a qf1
- * class (spec 9.1). Own enumerable fields are `code` plus whichever of `keyset`,
+ * `err.name === "QuonfigDecryptionError"` and branch on `err.code`, a qf1 or
+ * qf2 class (qf1 spec 9.1, qf2 spec 9.1). Own enumerable fields are `code` plus whichever of `keyset`,
  * `fingerprint`, `held`, `entry` apply; none is ever `undefined`.
  */
 export class QuonfigDecryptionError extends Error {
@@ -85,7 +96,11 @@ export class QuonfigDecryptionError extends Error {
   }
 }
 
-/** A qf1 reader failure: `qf1 <code>: <detail>`. */
+/**
+ * A secret reader failure: `qf1 <code>: <detail>`, or `qf2 <code>: <detail>`
+ * for a failure on the qf2 path (`format`). One class for both formats: they
+ * share every error class (qf2 spec 9.1).
+ */
 export class Qf1Error extends QuonfigDecryptionError {
   declare readonly code: Qf1ErrorCode;
   declare readonly keyset?: string;
@@ -94,10 +109,18 @@ export class Qf1Error extends QuonfigDecryptionError {
   declare readonly entry?: number;
   /** The message after `qf1 <code>: ` (non-enumerable), so a failure can be rethrown with a config key. */
   declare readonly detail: string;
+  /** Which path failed, `qf1` or `qf2` (non-enumerable). */
+  declare readonly format: SecretFormat;
 
-  constructor(code: Qf1ErrorCode, detail: string, fields: Qf1ErrorFields = {}) {
-    super(code, `qf1 ${code}: ${detail}`);
+  constructor(
+    code: Qf1ErrorCode,
+    detail: string,
+    fields: Qf1ErrorFields = {},
+    format: SecretFormat = "qf1"
+  ) {
+    super(code, `${format} ${code}: ${detail}`);
     Object.defineProperty(this, "detail", { value: detail, enumerable: false });
+    Object.defineProperty(this, "format", { value: format, enumerable: false });
     const self = this as Qf1ErrorFields;
     if (fields.keyset !== undefined) self.keyset = fields.keyset;
     if (fields.fingerprint !== undefined) self.fingerprint = fields.fingerprint;
@@ -116,7 +139,12 @@ export class Qf1Error extends QuonfigDecryptionError {
 
   /** The same failure with ` (config "<key>")` appended. */
   forConfig(configKey: string): Qf1Error {
-    return new Qf1Error(this.code, `${this.detail} (config "${configKey}")`, this.fields());
+    return new Qf1Error(
+      this.code,
+      `${this.detail} (config "${configKey}")`,
+      this.fields(),
+      this.format
+    );
   }
 }
 
@@ -145,11 +173,11 @@ export function quoteName(name: string): string {
  * characters. (A valid name is plain ASCII, so nothing needs escaping. An
  * invalid name is never echoed: it may be a pasted key or plaintext.)
  */
-function shown(keyset: string): string {
+export function shown(keyset: string): string {
   return keyset.length > 64 ? `${keyset.slice(0, 64)}...` : keyset;
 }
 
-const KEYSET_NAME_PATTERN_TEXT = "^QUONFIG_KEYSET(_[A-Z0-9]+)*$";
+export const KEYSET_NAME_PATTERN_TEXT = "^QUONFIG_KEYSET(_[A-Z0-9]+)*$";
 
 /** A library error named by its code or class only, never its text. */
 function errorTag(err: unknown): string {
@@ -163,17 +191,19 @@ function errorTag(err: unknown): string {
 }
 
 /** A library failure we did not expect. */
-function unexpected(err: unknown): Qf1Error {
+export function unexpected(err: unknown, format: SecretFormat = "qf1"): Qf1Error {
   return new Qf1Error(
     "decrypt_failed",
-    `unexpected error from the crypto library (${errorTag(err)})`
+    `unexpected error from the crypto library (${errorTag(err)})`,
+    {},
+    format
   );
 }
 
 // ---- base64url (spec 3.4) ----------------------------------------------------
 
 /** Strict canonical unpadded base64url, or undefined. */
-function decodeBase64Url(text: string): Buffer | undefined {
+export function decodeBase64Url(text: string): Buffer | undefined {
   if (text.length === 0 || text.length % 4 === 1 || !BASE64URL_RE.test(text)) return undefined;
   const bytes = Buffer.from(text, "base64url");
   // Canonical: the unused trailing bits are zero, so re-encoding gives the input.
@@ -218,49 +248,29 @@ export function deriveKeyAndNonce(
   ephemeralPublicKey: Uint8Array,
   recipientPublicKey: Uint8Array
 ): DerivedKey {
-  const salt = Buffer.concat([ephemeralPublicKey, recipientPublicKey]);
+  return deriveWith(
+    HKDF_INFO,
+    sharedSecret,
+    Buffer.concat([ephemeralPublicKey, recipientPublicKey])
+  );
+}
+
+/** HKDF-SHA256(salt, ss, info) to 44 bytes; K = OKM[0:32], N = OKM[32:44]. Shared by qf1 and qf2. */
+export function deriveWith(info: Uint8Array, sharedSecret: Uint8Array, salt: Buffer): DerivedKey {
   const prk = hkdfExtract(salt, sharedSecret);
-  const okm = hkdfExpand(prk, HKDF_INFO, OKM_LENGTH);
+  const okm = hkdfExpand(prk, info, OKM_LENGTH);
   return { salt, prk, okm, key: okm.subarray(0, 32), nonce: okm.subarray(32, 44) };
 }
 
 // ---- X25519 (RFC 7748; spec 5.2) --------------------------------------------
 
-const PKCS8_X25519_PREFIX = Buffer.from("302e020100300506032b656e04220420", "hex");
-const SPKI_X25519_PREFIX = Buffer.from("302a300506032b656e032100", "hex");
-const BASE_POINT = Buffer.concat([Buffer.of(9), Buffer.alloc(31)]);
-
 /**
- * X25519(scalar, u): OpenSSL clamps the scalar, masks the top bit of u and
- * reduces a non-canonical u. Its refusal of an all-zero result
- * (ERR_OSSL_FAILED_DURING_DERIVATION) is returned as 32 zero bytes, so the
- * caller's all-zero check covers both behaviours; any other error propagates.
+ * X25519(scalar, u), as src/xwing.ts x25519Raw (an all-zero result comes back
+ * as 32 zero bytes), with the runtime's refusal of the algorithm reported as
+ * such; any other error propagates and becomes unexpected() in decryptQf1.
  */
 export function x25519(scalar: Uint8Array, u: Uint8Array): Buffer {
-  try {
-    const privateKey = createPrivateKey({
-      key: Buffer.concat([PKCS8_X25519_PREFIX, scalar]),
-      format: "der",
-      type: "pkcs8",
-    });
-    const publicKey = createPublicKey({
-      key: Buffer.concat([SPKI_X25519_PREFIX, u]),
-      format: "der",
-      type: "spki",
-    });
-    return diffieHellman({ privateKey, publicKey });
-  } catch (err) {
-    if ((err as { code?: unknown })?.code === "ERR_OSSL_FAILED_DURING_DERIVATION") {
-      return Buffer.alloc(32);
-    }
-    // An unsupported or disallowed algorithm is the runtime's refusal (a
-    // FIPS-restricted OpenSSL, for example); never report it as a bad entry.
-    // Anything else becomes unexpected() in decryptQf1.
-    if (RUNTIME_REFUSAL_CODES.has(String((err as { code?: unknown })?.code))) {
-      throw x25519Refused(err);
-    }
-    throw err;
-  }
+  return withRuntimeRefusal(() => x25519Raw(scalar, u));
 }
 
 /**
@@ -279,28 +289,42 @@ const RUNTIME_REFUSAL_CODES = new Set([
   "ERR_FEATURE_UNAVAILABLE_ON_PLATFORM",
 ]);
 
-function x25519Refused(err: unknown): Qf1Error {
+/**
+ * Run a key agreement step; an unsupported or disallowed algorithm (a
+ * FIPS-restricted OpenSSL, for example) is the runtime's refusal and is
+ * never reported as a bad entry or value.
+ */
+export function withRuntimeRefusal<T>(fn: () => T, format: SecretFormat = "qf1"): T {
+  try {
+    return fn();
+  } catch (err) {
+    if (RUNTIME_REFUSAL_CODES.has(String((err as { code?: unknown })?.code))) {
+      throw runtimeRefused(err, format);
+    }
+    throw err;
+  }
+}
+
+function runtimeRefused(err: unknown, format: SecretFormat): Qf1Error {
   let fips = false;
   try {
     fips = getFips() === 1;
   } catch {
     // getFips itself unavailable: say nothing about FIPS.
   }
+  const what = format === "qf1" ? "X25519" : "X25519 or ML-KEM-768";
   return new Qf1Error(
     "decrypt_failed",
-    `this runtime's crypto library refused X25519 (${errorTag(err)})${
-      fips ? "; FIPS mode is on, and qf1 secrets need X25519" : ""
-    }`
+    `this runtime's crypto library refused ${what} (${errorTag(err)})${
+      fips ? `; FIPS mode is on, and ${format} secrets need ${what}` : ""
+    }`,
+    {},
+    format
   );
 }
 
 export function publicKeyFromPrivate(privateKey: Uint8Array): Buffer {
-  return x25519(privateKey, BASE_POINT);
-}
-
-function isAllZero(b: Uint8Array): boolean {
-  for (const x of b) if (x !== 0) return false;
-  return true;
+  return withRuntimeRefusal(() => x25519PublicRaw(privateKey));
 }
 
 // ---- Fingerprint and key entries (spec 4, 6.1) ------------------------------
@@ -312,15 +336,24 @@ export function fingerprint(publicKey: Uint8Array): string {
 
 /** `qf1-priv-` + exactly 43 canonical base64url characters (32 raw bytes, unclamped). */
 export function parsePrivateKeyEntry(entry: string): Buffer {
-  const body = entry.startsWith(PRIVATE_KEY_PREFIX)
-    ? entry.slice(PRIVATE_KEY_PREFIX.length)
-    : undefined;
+  return parseThirtyTwoByteEntry(entry, PRIVATE_KEY_PREFIX, "qf1");
+}
+
+/** qf2 spec 6.1: `qf2-priv-` + exactly 43 canonical base64url characters (the 32-byte seed). */
+export function parseQf2PrivateKeyEntry(entry: string): Buffer {
+  return parseThirtyTwoByteEntry(entry, QF2_PRIVATE_KEY_PREFIX, "qf2");
+}
+
+function parseThirtyTwoByteEntry(entry: string, prefix: string, format: SecretFormat): Buffer {
+  const body = entry.startsWith(prefix) ? entry.slice(prefix.length) : undefined;
   const bytes =
     body !== undefined && body.length === ENTRY_BODY_CHARS ? decodeBase64Url(body) : undefined;
   if (bytes === undefined || bytes.length !== 32) {
-    return fail(
+    throw new Qf1Error(
       "invalid_key_entry",
-      `a private key entry is "${PRIVATE_KEY_PREFIX}" followed by ${ENTRY_BODY_CHARS} canonical base64url characters`
+      `a private key entry is "${prefix}" followed by ${ENTRY_BODY_CHARS} canonical base64url characters`,
+      {},
+      format
     );
   }
   return bytes;
@@ -328,25 +361,29 @@ export function parsePrivateKeyEntry(entry: string): Buffer {
 
 // ---- The keyset env var (spec 6.2) ------------------------------------------
 
-export interface HeldKey {
-  privateKey: Buffer;
-  publicKey: Buffer;
-}
+/**
+ * A usable key of either format, found by (keyset, format, fingerprint): a
+ * reader never tries a key of the other format (qf2 spec 8 step 4).
+ */
+export type HeldKey =
+  | { format: "qf1"; privateKey: Buffer; publicKey: Buffer }
+  /** `publicKey` is the 1216-byte X-Wing public key; `xwing` the expanded key. */
+  | { format: "qf2"; xwing: XwingKey; publicKey: Buffer };
 
 /** ONLY space, tab, CR and LF; never the platform trim (it also strips VT, FF, NBSP, U+2028...). */
 const ENV_STRIP_RE = /^[ \t\r\n]+|[ \t\r\n]+$/g;
 
 /**
- * Spec 6.2 step 4 (revised by qfg-0wbpl.1): a private entry of a FUTURE qf
- * version (qf2, qf3, ..., qf10, ...). Such an entry is skipped, not parsed and
- * not counted, so a keyset can hold a qf2 key next to its qf1 keys before this
- * SDK reads qf2. Anything else that is not a qf1 private key (qf0, qf01, upper
- * case, a public entry, a bad character, whitespace inside) is still
- * keyset_invalid. Mirrors cli src/secrets/qf1-internal.ts.
+ * qf2 spec 6.2 step 4: a private entry of a FUTURE qf version (qf3, ...,
+ * qf10, ...; qf2 is no longer future). Such an entry is skipped, not parsed
+ * and not counted, so a keyset can hold a newer key next to its keys before
+ * this SDK reads that format. `qf1-priv-` and `qf2-priv-` entries are parsed;
+ * anything else (qf0, qf01, upper case, a public entry, a bad character,
+ * whitespace inside, a malformed qf1 or qf2 entry) is keyset_invalid.
  */
-const FUTURE_PRIVATE_ENTRY_RE = /^(qf(?:[2-9]|[1-9][0-9]+))-priv-[A-Za-z0-9_-]+$/;
+const FUTURE_PRIVATE_ENTRY_RE = /^(qf(?:[3-9]|[1-9][0-9]+))-priv-[A-Za-z0-9_-]+$/;
 
-/** A skipped future-version entry: its 1-based position and version prefix (`qf2`). Never its body. */
+/** A skipped future-version entry: its 1-based position and version prefix (`qf3`). Never its body. */
 export interface SkippedKeyEntry {
   entry: number;
   version: string;
@@ -355,6 +392,12 @@ export interface SkippedKeyEntry {
 export interface ParsedKeysetEnv {
   held: Map<string, HeldKey>;
   skipped: SkippedKeyEntry[];
+  /**
+   * 1-based positions of well-formed `qf2-priv-` entries this runtime cannot
+   * use (no X-Wing, qf2 spec 6.2): held, not usable, no fingerprint, left out
+   * of the collision check, and never warned about.
+   */
+  unusable: number[];
 }
 
 /** The one warning for a parse that skipped entries. Names the keyset, positions and versions only. */
@@ -393,35 +436,55 @@ export function parseKeysetEnvDetailed(keyset: string, raw: string | undefined):
 
   const held = new Map<string, HeldKey>();
   const skipped: SkippedKeyEntry[] = [];
+  const unusable: number[] = [];
   entries.forEach((entry, index) => {
+    const position = index + 1;
     const future = FUTURE_PRIVATE_ENTRY_RE.exec(entry);
     if (future !== null) {
-      skipped.push({ entry: index + 1, version: future[1] });
+      skipped.push({ entry: position, version: future[1] });
       return;
     }
-    let privateKey: Buffer;
+    const isQf2 = entry.startsWith(QF2_PRIVATE_KEY_PREFIX);
+    let bytes: Buffer;
     try {
-      privateKey = parsePrivateKeyEntry(entry);
+      bytes = isQf2 ? parseQf2PrivateKeyEntry(entry) : parsePrivateKeyEntry(entry);
     } catch (err) {
       if (!(err instanceof Qf1Error)) throw err;
-      return fail("keyset_invalid", `${ks} entry ${index + 1} is not a qf1 private key`, {
+      const what = isQf2
+        ? "a valid qf2 private key"
+        : entry.startsWith(PRIVATE_KEY_PREFIX)
+          ? "a valid qf1 private key"
+          : "a qf1 or qf2 private key";
+      return fail("keyset_invalid", `${ks} entry ${position} is not ${what}`, {
         keyset: ks,
-        entry: index + 1,
+        entry: position,
       });
     }
-    const publicKey = publicKeyFromPrivate(privateKey);
-    const fp = fingerprint(publicKey);
+    let key: HeldKey;
+    if (isQf2) {
+      if (!xwingAvailable()) {
+        unusable.push(position);
+        return;
+      }
+      const xwing = withRuntimeRefusal(() => xwingKeyFromSeed(bytes), "qf2");
+      key = { format: "qf2", xwing, publicKey: xwing.publicKey };
+    } else {
+      key = { format: "qf1", privateKey: bytes, publicKey: publicKeyFromPrivate(bytes) };
+    }
+    // One fingerprint space across both formats (qf2 spec 4): a qf1 and a qf2
+    // key with one fingerprint are a collision like any other.
+    const fp = fingerprint(key.publicKey);
     const existing = held.get(fp);
     if (existing !== undefined) {
-      if (existing.publicKey.equals(publicKey)) return; // one key, written twice or clamp-equivalent
+      if (existing.publicKey.equals(key.publicKey)) return; // one key, written twice or clamp-equivalent
       return fail("keyset_invalid", `${ks} holds two different keys with fingerprint ${fp}`, {
         keyset: ks,
         fingerprint: fp,
       });
     }
-    held.set(fp, { privateKey, publicKey });
+    held.set(fp, key);
   });
-  return { held, skipped };
+  return { held, skipped, unusable };
 }
 
 /** At most this many keysets are kept; the oldest goes first. */
@@ -513,7 +576,7 @@ export function parseQf1(value: unknown): Qf1Parsed {
     if (version !== null) {
       return fail(
         "unsupported_version",
-        `the value uses format ${quoteName(version[0].slice(0, -1))}; this SDK reads qf1`
+        `the value uses format ${quoteName(version[0].slice(0, -1))}; this SDK reads qf1 and qf2`
       );
     }
     return fail("malformed", 'the value does not start with "qf1:"');
@@ -572,6 +635,42 @@ export function parseQf1(value: unknown): Qf1Parsed {
 
 // ---- Decrypt (spec 8) ---------------------------------------------------------
 
+/**
+ * Read and parse the env var named by a value's header (qf1 spec 8 step 2,
+ * qf2 spec 8 step 3): one parse serves both formats. A failure is reported on
+ * the path (`format`) that asked.
+ */
+export function readKeyset(
+  keyset: string,
+  fp: string,
+  lookupEnv: (name: string) => string | undefined,
+  cache: KeysetCache | undefined,
+  warn: ((message: string) => void) | undefined,
+  format: SecretFormat
+): Map<string, HeldKey> {
+  const ks = shown(keyset);
+  const raw = lookupEnv(keyset);
+  try {
+    if (cache !== undefined) return cache.get(keyset, raw, warn);
+    const parsed = parseKeysetEnvDetailed(keyset, raw);
+    if (parsed.skipped.length > 0 && warn !== undefined) {
+      warn(skippedEntriesWarning(keyset, parsed.skipped));
+    }
+    return parsed.held;
+  } catch (err) {
+    if (!(err instanceof Qf1Error)) throw err;
+    if (err.code === "keyset_missing") {
+      throw new Qf1Error(
+        "keyset_missing",
+        `value is encrypted to ${ks} fingerprint ${fp}; ${err.detail}`,
+        { keyset: ks, fingerprint: fp },
+        format
+      );
+    }
+    throw err.format === format ? err : new Qf1Error(err.code, err.detail, err.fields(), format);
+  }
+}
+
 const GCM_AUTH_FAILED = "Unsupported state or unable to authenticate data";
 const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
@@ -613,37 +712,10 @@ function decryptInner(
   const { keyset, fingerprint: fp } = parsed;
   const ks = shown(keyset);
 
-  const raw = lookupEnv(keyset);
-  let held: Map<string, HeldKey>;
-  try {
-    if (cache !== undefined) {
-      held = cache.get(keyset, raw, warn);
-    } else {
-      const parsed = parseKeysetEnvDetailed(keyset, raw);
-      held = parsed.held;
-      if (parsed.skipped.length > 0 && warn !== undefined) {
-        warn(skippedEntriesWarning(keyset, parsed.skipped));
-      }
-    }
-  } catch (err) {
-    if (err instanceof Qf1Error && err.code === "keyset_missing") {
-      throw new Qf1Error(
-        "keyset_missing",
-        `value is encrypted to ${ks} fingerprint ${fp}; ${err.detail}`,
-        { keyset: ks, fingerprint: fp }
-      );
-    }
-    throw err;
-  }
-
+  const held = readKeyset(keyset, fp, lookupEnv, cache, warn, "qf1");
   const key = held.get(fp);
-  if (key === undefined) {
-    const heldFps = [...held.keys()].sort();
-    return fail(
-      "key_not_held",
-      `value is encrypted to ${ks} fingerprint ${fp}; this runtime holds ${ks} fingerprints [${heldFps.join(", ")}]`,
-      { keyset: ks, fingerprint: fp, held: heldFps }
-    );
+  if (key === undefined || key.format !== "qf1") {
+    throw keyNotHeld(keyset, fp, held, "qf1");
   }
 
   const shared = x25519(key.privateKey, parsed.ephemeralPublicKey);
@@ -660,11 +732,51 @@ function decryptInner(
     parsed.ephemeralPublicKey,
     key.publicKey
   );
-  const body = parsed.ciphertextAndTag;
+  return openSealed(aesKey, nonce, parsed.aad, parsed.ciphertextAndTag, keyset, fp, "qf1");
+}
+
+/**
+ * key_not_held (qf1 spec 9.2, qf2 spec 9.2): lists the fingerprints held in
+ * either format. Each is marked with its format once the keyset holds a qf2
+ * key; a qf1-only keyset's message is exactly what it was before qf2.
+ */
+export function keyNotHeld(
+  keyset: string,
+  fp: string,
+  held: Map<string, HeldKey>,
+  format: SecretFormat
+): Qf1Error {
+  const ks = shown(keyset);
+  const heldFps = [...held.keys()].sort();
+  const marked = [...held.values()].some((k) => k.format !== "qf1");
+  const list = heldFps.map((f) => (marked ? `${f} (${held.get(f)!.format})` : f)).join(", ");
+  return new Qf1Error(
+    "key_not_held",
+    `value is encrypted to ${ks} fingerprint ${fp}; this runtime holds ${ks} fingerprints [${list}]`,
+    { keyset: ks, fingerprint: fp, held: heldFps },
+    format
+  );
+}
+
+/**
+ * AES-256-GCM-Decrypt then strict UTF-8 (qf1 spec 8 steps 6 and 7; qf2 spec 8
+ * step 7). `body` is C || T. Nothing is released until the tag verified.
+ */
+export function openSealed(
+  aesKey: Uint8Array,
+  nonce: Uint8Array,
+  aad: Uint8Array,
+  body: Buffer,
+  keyset: string,
+  fp: string,
+  format: SecretFormat
+): string {
+  const ks = shown(keyset);
+  const fields = { keyset: ks, fingerprint: fp };
   let plaintext: Buffer;
   try {
     const decipher = createDecipheriv("aes-256-gcm", aesKey, nonce, { authTagLength: TAG_LENGTH });
-    decipher.setAAD(parsed.aad);
+    decipher.setAAD(aad);
     decipher.setAuthTag(body.subarray(body.length - TAG_LENGTH));
     // Nothing is released until final() has verified the tag.
     plaintext = Buffer.concat([
@@ -674,10 +786,11 @@ function decryptInner(
   } catch (err) {
     // OpenSSL's GCM tag mismatch; any other failure is unexpected().
     if ((err as Error)?.message !== GCM_AUTH_FAILED) throw err;
-    return fail(
+    throw new Qf1Error(
       "decrypt_failed",
       `authentication failed for a value encrypted to ${ks} fingerprint ${fp}`,
-      { keyset: ks, fingerprint: fp }
+      fields,
+      format
     );
   }
 
@@ -685,10 +798,11 @@ function decryptInner(
     return STRICT_UTF8.decode(plaintext);
   } catch (err) {
     if ((err as { code?: unknown })?.code !== "ERR_ENCODING_INVALID_ENCODED_DATA") throw err;
-    return fail(
+    throw new Qf1Error(
       "decrypt_failed",
       `the decrypted value is not valid UTF-8 (${ks} fingerprint ${fp})`,
-      { keyset: ks, fingerprint: fp }
+      fields,
+      format
     );
   } finally {
     plaintext.fill(0);

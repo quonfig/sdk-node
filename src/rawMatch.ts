@@ -15,7 +15,7 @@ import type { Evaluator } from "./evaluator";
  * Returns the matched Value for a key WITHOUT reading process.env and WITHOUT
  * decrypting. Instead, it records dependencies (providedBy ENV_VAR pointers)
  * so a downstream client (customer SDK running in customer runtime) can
- * resolve them. A secret's value is returned as its stored qf1 string.
+ * resolve them. A secret's value is returned as its stored qf1 or qf2 string.
  *
  * Mirrors api-prefab Core/src/main/java/cloud/prefab/server/services/
  * ConfigDependencyResolver.java.

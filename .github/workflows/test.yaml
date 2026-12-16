@@ -35,7 +35,7 @@ jobs:
           # Pinned to a tag (not main) so a typo in shared YAML can't
           # break every SDK's CI at once. Bump to a newer tag when
           # adopting new test cases. See integration-test-data/RELEASING.md.
-          ref: v2026.12.10 # SDK 3.0 wave: qf1 future entries, pre-ready getters (qfg-8seuf.29)
+          ref: v2026.12.16.3 # qf2 generator target for node; qf1 version-qf3 negative (qfg-71so0.4)
 
       - name: Check integration-test-data refs match across workflows
         working-directory: sdk-node
@@ -74,10 +74,10 @@ jobs:
         if: matrix.node-version == '24'
         working-directory: sdk-node
         run: |
-          (cd ../integration-test-data/generators && npm ci && npm run generate -- --target=node)
+          (cd ../integration-test-data/generators && npm ci && npm run generate -- --target=node --with=qf2)
           npx prettier --write test/integration/
           git diff --exit-code test/integration/ \
-            || { echo "::error::Generated integration tests are out of sync with integration-test-data. Run 'npm run generate -- --target=node' in integration-test-data/generators, run prettier, and commit the result."; exit 1; }
+            || { echo "::error::Generated integration tests are out of sync with integration-test-data. Run 'npm run generate -- --target=node --with=qf2' in integration-test-data/generators, run prettier, and commit the result."; exit 1; }
 
       - name: Test
         working-directory: sdk-node
