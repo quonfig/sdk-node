@@ -148,10 +148,10 @@ QUONFIG_KEYSET_PROD="qf1-priv-...,qf2-priv-..." # during a rotation: old and new
   key. The keys beside it keep working, so you can add a newer key to the variable before you
   upgrade. Any other entry that is not a valid `qf1` or `qf2` private key makes the whole keyset
   invalid, and that fails its `qf1` values too.
-- **Upgrading with a `qf2-priv-` key already in the variable:** releases before qf2 support skip a
-  `qf2-priv-` entry, even a truncated one. This release parses it, so a bad paste (a cut-off key)
-  that was silently skipped before now makes the whole keyset invalid. Check that the entry is the
-  full 52 characters before you upgrade.
+- **Upgrading with a `qf2-priv-` key already in the variable:** releases before 3.1.0 skip a
+  `qf2-priv-` entry, even a truncated one. 3.1.0 parses it, so a bad paste (a cut-off key) that was
+  silently skipped before now makes the whole keyset invalid. Check that the entry is the full 52
+  characters before you upgrade.
 - On Node without X-Wing a `qf2-priv-` key is checked for its form only and otherwise left unused,
   with no warning.
 - The SDK reads the keyset variable on every secret read. It parses a value once and re-parses it
@@ -187,8 +187,8 @@ apply. Compare `name` and `code`, not the message text.
 secrets. Over the wire (`sdkKey`) they return the encrypted string as the value, with no error. In
 datadir mode they never open `secrets/`: a secret-only key is missing, and a key that still has an
 old copy in `configs/` is served from that copy. Upgrade every backend that reads a secret before
-you create it. `qf2` secrets need the first release with qf2 support (see the CHANGELOG) on Node
-24.7 or later; older releases fail a `qf2` value with `unsupported_version`.
+you create it. `qf2` secrets need `@quonfig/node` 3.1.0 or newer on Node 24.7 or later; older
+releases fail a `qf2` value with `unsupported_version`.
 
 ## Options
 

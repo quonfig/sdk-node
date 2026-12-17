@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 3.1.0 - 2026-12-17
+
+A minor release: read `qf2` (X-Wing, post-quantum) secrets beside `qf1`.
+
 ### Added
 
 - Read `qf2` secrets, the post-quantum format (X-Wing: X25519 and ML-KEM-768), beside `qf1`
