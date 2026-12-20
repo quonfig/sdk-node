@@ -49,7 +49,7 @@ jobs:
           # test.yaml runs scripts/check-itd-refs.sh, which fails when they differ.
           ref: v2026.12.16.3 # qf2 generator target for node; qf1 version-qf3 negative (qfg-71so0.4)
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           # Newest entry in test.yaml's matrix.
           node-version: "24"
